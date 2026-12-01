@@ -1,4 +1,4 @@
-"""Prepared V2Pro/V2ProPlus FP32 acoustic decode using MLX modules.
+"""Prepared VITS FP32 acoustic decode using MLX modules.
 
 The caller supplies checkpoint-bound reference conditions and explicit noise.
 Reference preparation and text processing are separate from acoustic execution.

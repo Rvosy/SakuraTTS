@@ -11,7 +11,7 @@ import tempfile
 from pathlib import Path
 
 import numpy as np
-from ..model import V5_VARIANTS
+from ..model import V5_VARIANTS, VITS_VARIANTS
 
 
 FORMAT = "sakuratts-prepared-reference-v1"
@@ -34,12 +34,19 @@ def sha256_array(array):
     return hashlib.sha256(array.tobytes(order="C")).hexdigest()
 
 
-def validate_arrays(arrays, *, cfm=False):
-    dtypes = ARRAY_DTYPES
-    if cfm:
+def _array_dtypes(family, names):
+    if family in V5_VARIANTS:
         dtypes = {"prompt_semantic": "int64", "ge": "float32", "mel_ref": "float32"}
-        if "reference_phones" in arrays:
+        if "reference_phones" in names:
             dtypes.update(reference_phones="int64", reference_bert="float32")
+        return dtypes
+    if family == "v2":
+        return {name: dtype for name, dtype in ARRAY_DTYPES.items() if name != "ge512"}
+    return ARRAY_DTYPES
+
+
+def validate_arrays(arrays, *, family="v2Pro"):
+    dtypes = _array_dtypes(family, arrays)
     for name, dtype in dtypes.items():
         array = arrays[name]
         if array.dtype != np.dtype(dtype):
@@ -55,13 +62,16 @@ def validate_arrays(arrays, *, cfm=False):
             raise ValueError("Expected nonempty one-dimensional reference phones")
         if arrays["reference_bert"].shape != (1024, phones.size):
             raise ValueError("Reference BERT and phone alignment mismatch")
-    if cfm:
+    if family in V5_VARIANTS:
         mel = arrays["mel_ref"]
         if mel.ndim != 3 or mel.shape[:2] != (1, 100) or not mel.shape[-1]:
             raise ValueError("Expected V5 reference mel [1,100,frames]")
         return
-    if arrays["ge"].shape != (1, 1024, 1) or arrays["ge512"].shape != (1, 512, 1):
-        raise ValueError("Expected ge [1,1024,1] and ge512 [1,512,1]")
+    channels = 512 if family == "v2" else 1024
+    if arrays["ge"].shape != (1, channels, 1):
+        raise ValueError(f"Expected {family} ge [1,{channels},1]")
+    if family != "v2" and arrays["ge512"].shape != (1, 512, 1):
+        raise ValueError("Expected ge512 [1,512,1]")
 
 
 @dataclass(frozen=True)
@@ -75,22 +85,23 @@ class PreparedReference:
     mel_ref: np.ndarray | None = None
     fea_ref: np.ndarray | None = None
 
+    def __post_init__(self):
+        if self.manifest["model_family"] == "v2":
+            # The VITS decoder API calls its MRTE input ge512 on every backend.
+            object.__setattr__(self, "ge512", self.ge)
+
     @classmethod
     def load(cls, package):
         """Read the reference arrays; provenance metadata is descriptive."""
         package = Path(package)
         manifest = json.loads((package / "manifest.json").read_text(encoding="utf-8"))
-        cfm = manifest["format"] == CFM_FORMAT and manifest["model_family"] in V5_VARIANTS
-        if not cfm and (manifest["format"] != FORMAT or manifest["model_family"] not in ("v2Pro", "v2ProPlus")):
+        family = manifest["model_family"]
+        if not (manifest["format"] == FORMAT and family in VITS_VARIANTS
+                or manifest["format"] == CFM_FORMAT and family in V5_VARIANTS):
             raise ValueError("Unsupported reference condition format or model family")
         with np.load(package / manifest["archive"]["file"], allow_pickle=False) as archive:
-            names = ARRAY_DTYPES
-            if cfm:
-                names = ["prompt_semantic", "ge", "mel_ref"]
-                if "reference_phones" in archive:
-                    names.extend(("reference_phones", "reference_bert"))
-            arrays = {name: archive[name] for name in names}
-        validate_arrays(arrays, cfm=cfm)
+            arrays = {name: archive[name] for name in _array_dtypes(family, archive.files)}
+        validate_arrays(arrays, family=family)
         for array in arrays.values():
             array.setflags(write=False)
         return cls(manifest=manifest, **{"reference_phones": None, "reference_bert": None, **arrays})
@@ -172,16 +183,16 @@ class BoundAcousticReference:
         if not isinstance(reference, PreparedReference):
             raise TypeError("Binding requires a PreparedReference")
         family = model_manifest["config"]["model"]["version"]
-        if family not in ("v2Pro", "v2ProPlus") or reference.manifest["model_family"] != family:
-            raise ValueError("Reference family and acoustic architecture must match (V2Pro/V2ProPlus)")
+        if family not in VITS_VARIANTS or reference.manifest["model_family"] != family:
+            raise ValueError("Reference family and acoustic architecture must match")
         snapshots = {}
-        for name in ("ge", "ge512"):
+        for name in (("ge",) if family == "v2" else ("ge", "ge512")):
             shape = tuple(model_manifest["inputs"][name]["shape"])
             value = np.asarray(getattr(reference, name))
             if value.dtype != np.float32 or value.shape != shape or not np.isfinite(value).all():
                 raise ValueError(f"Expected finite FP32 {name} with shape {shape}")
             snapshots[name] = np.frombuffer(value.tobytes(order="C"), dtype=np.float32).reshape(shape)
-        return cls(snapshots["ge"], snapshots["ge512"])
+        return cls(snapshots["ge"], snapshots.get("ge512", snapshots["ge"]))
 
     def validate_conditions(self, ge, ge512):
         for name, value in (("ge", ge), ("ge512", ge512)):

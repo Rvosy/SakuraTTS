@@ -10,7 +10,7 @@
 | `low-memory`（省内存） | INT8 GPT + FP32 声学，释放 KV，保留模型；VITS 分块包默认 256 帧 | 不提供 | FP16，声学 Session 错峰 | FP32，释放 GPT 请求状态 |
 | `minimum-memory`（极限省内存） | INT8 GPT + FP32 声学，GPT / 声学错峰；VITS 分块包默认 128 帧，latent / vocoder 也错峰 | 不提供 | FP16，GPT / 声学及声学 Session 错峰 | FP32，GPT / 声学错峰 |
 
-预设的具体选项由 [profiles.py](../sakuratts/profiles.py) 定义。CPU / DirectML 的详细参数见[设备指南](cpu-amd.md)。MLX 的 V2Pro / V2ProPlus 条件编码在 CPU 执行，flow 与 decoder 在 Metal 执行。V5 的三个声学阶段均在 Metal 执行。Apple 真机与整合包验收见 [Apple 指南](apple.md)。
+预设的具体选项由 [profiles.py](../sakuratts/profiles.py) 定义。CPU / DirectML 的详细参数见[设备指南](cpu-amd.md)。MLX 的 V2 / V2Pro / V2ProPlus 条件编码在 CPU 执行，flow 与 decoder 在 Metal 执行。V5 的三个声学阶段均在 Metal 执行。Apple 真机与整合包验收见 [Apple 指南](apple.md)。
 
 ```powershell
 sakuratts tts MODEL_AMD --backend directml --profile fp16 --text "こんにちは。" --output outputs/hello.wav

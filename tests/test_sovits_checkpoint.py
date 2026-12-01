@@ -34,8 +34,12 @@ class SoVITSCheckpointTests(unittest.TestCase):
                 super().__init__()
                 self.input = torch.nn.Linear(spec_channels, hidden_channels, bias=False)
                 self.enc_q = torch.nn.Linear(1, 1, bias=False)
-                self.gin_channels = 1024
-                self.ge_to512 = torch.nn.Linear(1, 512, bias=False)
+                self.gin_channels = 512 if version == "v2" else 1024
+                if version == "v2":
+                    self.enc_p = torch.nn.Module()
+                    self.enc_p.text_embedding = torch.nn.Embedding(732, hidden_channels)
+                else:
+                    self.ge_to512 = torch.nn.Linear(1, 512, bias=False)
                 self.quantizer = SimpleNamespace(vq=SimpleNamespace(layers=[
                     SimpleNamespace(project_out=torch.nn.Identity())]))
 
@@ -60,7 +64,7 @@ class SoVITSCheckpointTests(unittest.TestCase):
             yield lambda: load_checkpoint(Path("voice.pth"), Path("official"))
 
     def test_supported_families_use_checkpoint_architecture_and_preserve_source_dtype(self):
-        for family in ("v2Pro", "v2ProPlus"):
+        for family in ("v2", "v2Pro", "v2ProPlus"):
             with self.subTest(family=family):
                 config, state, process, models = self.fixture(family)
                 original_weight = state["input.weight"].clone()
@@ -83,8 +87,25 @@ class SoVITSCheckpointTests(unittest.TestCase):
             self.assertEqual(load().model_config["version"], "v2ProPlus")
         self.assertNotIn("version", config["model"])
 
+    def test_legacy_v2_size_guess_is_resolved_from_phone_table(self):
+        config, _, process, models = self.fixture("v2")
+        del config["model"]["version"]
+        process.get_sovits_version_from_path_fast.return_value = ("v1", "v1", False)
+        with self.upstream(process, models) as load:
+            model = load().model
+        self.assertEqual(model.gin_channels, 512)
+        self.assertFalse(any(hasattr(model, name) for name in ("sv_emb", "prelu", "ge_to512")))
+
+    def test_stock_v1_marked_v2_by_upstream_is_rejected(self):
+        config, state, process, models = self.fixture("v2")
+        del config["model"]["version"]
+        state["enc_p.text_embedding.weight"] = torch.zeros(322, 3)
+        with self.upstream(process, models) as load, self.assertRaisesRegex(ValueError, "V1.*322"):
+            load()
+        models.SynthesizerTrn.assert_not_called()
+
     def test_unsupported_family_and_lora_fail_before_loading_weights(self):
-        for family, lora in (("v3", False), ("v2Pro", True), ("v2ProPlus", True)):
+        for family, lora in (("v3", False), ("v4", False), ("v2", True), ("v2Pro", True), ("v2ProPlus", True)):
             with self.subTest(family=family, lora=lora):
                 _, _, process, models = self.fixture(family, lora=lora)
                 with self.upstream(process, models) as load, self.assertRaisesRegex(ValueError, "non-LoRA"):

@@ -70,9 +70,16 @@ def load_checkpoint(checkpoint, source, *, v5_base=None):
 
     family, lora = checkpoint_family(checkpoint, source)
     v5 = family in VARIANTS
-    if not v5 and (family not in ("v2Pro", "v2ProPlus") or lora):
-        raise ValueError("Expected V5 Dev/Turbo or non-LoRA V2Pro/V2ProPlus")
+    if not v5 and (family not in ("v1", "v2", "v2Pro", "v2ProPlus") or lora):
+        raise ValueError(f"Unsupported {family} checkpoint: expected V5 Dev/Turbo or non-LoRA V2/V2Pro/V2ProPlus")
     original = load_sovits_new(str(checkpoint))
+    state = original["weight"]
+    if family in ("v1", "v2"):
+        # Upstream guesses legacy PK archives by size and lists stock V1 as V2.
+        # TTS.init_vits_weights resolves these two architectures by phone embedding.
+        if state["enc_p.text_embedding.weight"].shape[0] == 322:
+            raise ValueError("Unsupported V1 SoVITS checkpoint (322 phonemes)")
+        family = "v2"
     config = plain(original["config"])
     if not v5 and config["model"].get("version", family) != family:
         raise ValueError("Checkpoint header and model configuration disagree")
@@ -84,7 +91,6 @@ def load_checkpoint(checkpoint, source, *, v5_base=None):
     model = constructor(config["data"]["filter_length"] // 2 + 1,
                         config["train"]["segment_size"] // config["data"]["hop_length"],
                         n_speakers=config["data"]["n_speakers"], **model_config).float().eval()
-    state = original["weight"]
     if v5:
         base_path = None
         if lora:
@@ -113,6 +119,9 @@ def load_checkpoint(checkpoint, source, *, v5_base=None):
     for name, tensor in state.items():
         if not torch.isfinite(tensor).all():
             raise ValueError(f"Non-finite checkpoint tensor: {name}")
-    if model.gin_channels != 1024 or model.ge_to512.out_features != 512:
+    if family == "v2":
+        if model.gin_channels != 512:
+            raise ValueError("V2 requires 512 reference channels")
+    elif model.gin_channels != 1024 or model.ge_to512.out_features != 512:
         raise ValueError("Prepared reference schema requires ge=1024 and ge512=512")
     return SoVITSCheckpoint(model, config, model_config, state, list(incompatible.missing_keys))

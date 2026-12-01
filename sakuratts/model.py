@@ -7,6 +7,8 @@ from pathlib import Path
 
 FORMAT = "sakuratts-model-v1"
 LEGACY_FORMAT = "sakuratts-windows-config-v1"
+SV_VARIANTS = ("v2Pro", "v2ProPlus")
+VITS_VARIANTS = ("v2", *SV_VARIANTS)
 V5_VARIANTS = ("v5turbo", "v5dev")
 CFM_ONNX = "sakuratts-cfm-onnx-v1"
 CFM_MLX = "sakuratts-cfm-mlx-v1"

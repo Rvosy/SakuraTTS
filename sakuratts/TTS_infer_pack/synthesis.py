@@ -12,7 +12,7 @@ import numpy as np
 
 from sakuratts.AR.generation import SemanticGeneration, check_cancelled, generate_semantic
 from sakuratts.module.reference_condition import PreparedReference
-from sakuratts.model import V5_VARIANTS, acoustic_variant
+from sakuratts.model import V5_VARIANTS, VITS_VARIANTS, acoustic_variant
 from sakuratts.module import cfm, vits
 from sakuratts.text.profiles import SUPPORTED_LANGUAGE_MODES, language_profile
 
@@ -88,7 +88,7 @@ def _validate_reference(reference, sovits=None):
     manifest = None
     if sovits is not None:
         manifest = sovits.manifest if hasattr(sovits, "manifest") else sovits.encoder.manifest
-    if (family not in ("v2Pro", "v2ProPlus", *V5_VARIANTS)
+    if (family not in (*VITS_VARIANTS, *V5_VARIANTS)
             or manifest is not None and acoustic_variant(manifest) != family):
         raise ValueError("Reference family and acoustic architecture must match")
     if sovits is not None and family in V5_VARIANTS:

@@ -1,4 +1,4 @@
-"""V2Pro and V2ProPlus acoustic inputs, including deterministic replay."""
+"""VITS acoustic inputs, including deterministic replay."""
 
 import numpy as np
 

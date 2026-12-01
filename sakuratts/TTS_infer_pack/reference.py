@@ -7,7 +7,7 @@ import json
 import logging
 from pathlib import Path
 
-from ..model import acoustic_family
+from ..model import SV_VARIANTS, acoustic_family, acoustic_variant
 from ..module.reference_condition import PreparedReference, sha256_file
 from ..text.profiles import language_profile
 
@@ -35,6 +35,7 @@ class ReferenceCache:
                          for kind in ("gpt", "sovits")}
         self.identity["official_commit"] = runtime.manifests["gpt"]["source"]["official_commit"]
         acoustic = runtime.manifests["sovits"]
+        self.variant = acoustic_variant(acoustic)
         self.cfm = acoustic_family(acoustic) == "cfm"
         if self.cfm:
             if "base_checkpoint_sha256" in acoustic["source"]:
@@ -52,12 +53,21 @@ class ReferenceCache:
         bundled_preparation = (portable_root is not None
                                and self.settings.get("official_source") and self.settings.get("python"))
         if bundled_preparation:
-            resources["preparation"] = sha256_file(portable_root / "runtime/preparation/preparation-manifest.json")
+            manifest = portable_root / "runtime/preparation/preparation-manifest.json"
+            if self.variant == "v2" or self.cfm:
+                # Use the bundle's recorded hashes without reading HuBERT weights.
+                # Only the reference encoder and HuBERT contribute audio features.
+                files = json.loads(manifest.read_text(encoding="utf-8"))["files"]
+                prefixes = ("official/GPT_SoVITS/module/", "official/GPT_SoVITS/feature_extractor/",
+                            "official/GPT_SoVITS/pretrained_models/chinese-hubert-base/")
+                resources.update((name, row["sha256"]) for name, row in files.items() if name.startswith(prefixes))
+            else:
+                resources["preparation"] = sha256_file(manifest)
         directories = []
         if self.settings.get("official_source") and not bundled_preparation:
             source = Path(self.settings["official_source"]) / "GPT_SoVITS"
             directories = [("hubert", Path(self.settings.get("cnhubert", source / "pretrained_models/chinese-hubert-base")))]
-            if not self.cfm:
+            if self.variant in SV_VARIANTS:
                 directories.append(("speaker", source / "eres2net"))
                 speaker = source / "pretrained_models/sv/pretrained_eres2netv2w24s4ep4.ckpt"
                 if speaker.is_file():

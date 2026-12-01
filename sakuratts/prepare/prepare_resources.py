@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare portable text resources and V2Pro/V2ProPlus references.
+"""Prepare portable text resources and VITS and CFM references.
 
 Reference encoding needs PyTorch and an explicit GPT-SoVITS source distribution.
 The resulting packages do not need that distribution for ordinary inference.
@@ -253,8 +253,8 @@ def load_reference_engine(job, run):
     os.chdir(root)
     import fast_langdetect
     import torch
-    from sakuratts.prepare.v5_resources import checkpoint_family
-    family, lora = checkpoint_family(job["sovits"], root)
+    from sakuratts.model import SV_VARIANTS, V5_VARIANTS
+    from sakuratts.prepare.sovits_checkpoint import load_checkpoint
     from GPT_SoVITS.TTS_infer_pack.TTS import TTS, TTS_Config
 
     if job["device"] == "cuda" and not torch.cuda.is_available():
@@ -266,28 +266,27 @@ def load_reference_engine(job, run):
     fast_langdetect.infer._default_detector = fast_langdetect.infer.LangDetector(
         fast_langdetect.infer.LangDetectConfig(cache_dir=frontend))
 
-    from sakuratts.model import V5_VARIANTS
+    checkpoint = load_checkpoint(job["sovits"], root, v5_base=job.get("v5_base"))
+    family = checkpoint.model_config["version"]
 
     class ReferenceOnlyTTS(TTS):
         def _init_models(self):
+            model = checkpoint.model
+            # Only ref_enc, ssl_proj and the quantizer are needed after setup.
             if family in V5_VARIANTS:
-                from sakuratts.prepare.sovits_checkpoint import load_checkpoint
-                checkpoint = load_checkpoint(job["sovits"], root, v5_base=job.get("v5_base"))
-                model = checkpoint.model
-                # HuBERT codes and ge only require these three submodules.
                 del model.cfm, model.enc_p, model.wns1, model.bridge, model.linear_mel
-                self.vits_model = model.to(device=self.configs.device,
-                                           dtype=torch.float16 if self.configs.is_half else torch.float32)
-                self.is_v2pro = False
-                for field in ("sampling_rate", "filter_length", "hop_length", "win_length"):
-                    setattr(self.configs, field, checkpoint.config["data"][field])
-                self.base_digest = digest(checkpoint.base_path) if lora else None
             else:
-                self.init_vits_weights(self.configs.vits_weights_path)
+                del model.enc_p, model.flow, model.dec, model.enc_q
+            self.is_v2pro = family in SV_VARIANTS
+            if self.is_v2pro:
+                self.init_sv_model()
+            self.vits_model = model.to(device=self.configs.device,
+                                       dtype=torch.float16 if self.configs.is_half else torch.float32)
+            for field in ("sampling_rate", "filter_length", "hop_length", "win_length"):
+                setattr(self.configs, field, checkpoint.config["data"][field])
+            self.base_digest = digest(checkpoint.base_path) if checkpoint.base_path else None
             self.init_cnhuhbert_weights(self.configs.cnhuhbert_base_path)
 
-    if family not in V5_VARIANTS and (family not in ("v2Pro", "v2ProPlus") or lora):
-        raise ValueError("Unsupported acoustic checkpoint for reference preparation: " + family)
     config_data = {"custom": {"version": family, "device": job["device"], "is_half": job["precision"] == "fp16",
                    "t2s_weights_path": job["gpt"], "vits_weights_path": job["sovits"],
                    "bert_base_path": str(root / "GPT_SoVITS/pretrained_models/chinese-roberta-wwm-ext-large"),
@@ -298,6 +297,7 @@ def load_reference_engine(job, run):
     config.configs_path = str(run / "tts-prepare.yaml")
     os.chdir(root)
     engine = ReferenceOnlyTTS(config)
+    del checkpoint
     if (engine.configs.version != family or str(engine.configs.device) != job["device"]
             or engine.t2s_model is not None or engine.bert_model is not None):
         raise RuntimeError("Reference-only initialization differs from the requested model family or device")
@@ -327,7 +327,7 @@ def worker(job_file, session=None):
         except ImportError as error:
             raise RuntimeError("Preparation interpreter lacks an official source dependency: " + str(error)
                                + ". Install the development dependencies or pass --python with the existing official interpreter.") from error
-        from sakuratts.model import V5_VARIANTS
+        from sakuratts.model import SV_VARIANTS, V5_VARIANTS
         from sakuratts.module.reference_condition import CFM_FORMAT, FORMAT
         family = engine.configs.version
         cfm = family in V5_VARIANTS
@@ -366,16 +366,18 @@ def worker(job_file, session=None):
                     if sr != 32000:
                         raw = resample(raw, sr, 32000, spec.device)
                     arrays["mel_ref"] = norm_spec(mel_fn_v4(raw)).float().cpu().numpy()
-                else:
+                elif family in SV_VARIANTS:
                     sv = engine.sv_model.compute_embedding3(audio)
                     ge += engine.vits_model.sv_emb(sv).unsqueeze(-1)
                     ge = engine.vits_model.prelu(ge)
                     ge = torch.stack([ge], 0).mean(0)
                     ge512 = engine.vits_model.ge_to512(ge.transpose(2, 1)).transpose(2, 1)
                     arrays["ge512"] = ge512.detach().float().cpu().numpy()
+                else:
+                    ge = torch.stack([ge], 0).mean(0)
             arrays.update(ge=ge.detach().float().cpu().numpy(), prompt_semantic=engine.prompt_cache[
                 "prompt_semantic"].detach().cpu().numpy().astype(np.int64).reshape(-1))
-            validate_arrays(arrays, cfm=cfm)
+            validate_arrays(arrays, family=family)
             package = Path(job["output"]) / "references" / ref["tone"]
             package.mkdir(parents=True, exist_ok=False)
             archive = package / "conditions.npz"

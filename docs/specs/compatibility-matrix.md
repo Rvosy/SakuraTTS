@@ -8,7 +8,7 @@ V5 的检查点、CFM 采样与声码器采用 [GPT-SoVITS `6d51ffce`](https://g
 
 | 维度 | 当前差距与验收要求 |
 | --- | --- |
-| 模型与资源 | 公共转换支持 V2Pro、V2ProPlus、V5 Turbo 和 V5 Dev。MLX 使用原生权重，ORT 使用 ONNX 声学图；V1、V2、V3、V4 及其他组合仍须逐一完成权重识别、加载、转换、参考编码和音频对照 |
+| 模型与资源 | 公共转换支持 V2、V2Pro、V2ProPlus、V5 Turbo 和 V5 Dev。MLX 使用原生权重，ORT 使用 ONNX 声学图；V1、V3、V4 及其他组合仍须逐一完成权重识别、加载、转换、参考编码和音频对照 |
 | 语言 | 日英包提供日文、英文和日英混读。Windows 多语言包另提供普通话，目标文本与参考转写可分别选择语言。粤语、韩语仍待接入 |
 | 推理参数 | 支持 Top-k、Top-p 采样和 HTTP 非流式保音高调速。多参考、无转写、模型内语速、批量/并行、语义 Token 流式 2/3 与超采样尚未实现。见 [API 字段](../api-v2-guide.md#音频与流式) |
 | 配置 | 当前读取部分上游 YAML 字段；上游 `is_half`、模型版本分支、设备切换与全部资源字段尚未完全映射；不能用 SakuraTTS 的独立 profile 宣称上游配置已兼容 |
@@ -23,7 +23,7 @@ V5 的检查点、CFM 采样与声码器采用 [GPT-SoVITS `6d51ffce`](https://g
 
 | 项目 | 公共入口的范围 |
 | --- | --- |
-| 设备与模型 | CPU、CUDA、DirectML、Apple MLX 均接入 VITS（Pro / Plus）和 CFM（V5 Turbo / Dev）。V5 原生输出单声道 48 kHz，支持全量 S2 与准备阶段合并的 V5 LoRA |
+| 设备与模型 | CPU、CUDA、DirectML、Apple MLX 均接入 32 kHz VITS（V2 / Pro / Plus）和 CFM（V5 Turbo / Dev）。V5 原生输出单声道 48 kHz，支持全量 S2 与准备阶段合并的 V5 LoRA |
 | 语言 | `ja`、`all_ja`、`en`、`auto`；多语言包另支持 `zh` 和 `all_zh`。自动分段使用当前模型目录配备的[英文](../english-frontend.md)和[普通话](../chinese-frontend.md)资源 |
 | HTTP | CPU / CUDA / DirectML / MLX 共用 GPT-SoVITS 固定版本 API V2；单活动请求，完整音频及按句流式 |
 | 精度 | CPU 默认选择 INT8 GPT + FP32 声学；DirectML 默认选择 FP16，KV 容量 1280。CUDA / MLX 保持原有档位，资源与验证要求见[推理档位](../inference-profiles.md) |
@@ -38,6 +38,7 @@ V5 的检查点、CFM 采样与声码器采用 [GPT-SoVITS `6d51ffce`](https://g
 
 | 范围 | 证据 | 仍需验证 |
 | --- | --- | --- |
+| V2 声学与服务 | Apple M4 上，官方 `s2G2333k.pth` 与 `s1bert25hz-5kh-longer-epoch=12-step=369668.ckpt` 从原始权重完成 CPU / MLX 各三档日文 HTTP 合成，两个 minimum-memory 档均经 managed 进程返回单声道 32 kHz WAV。在缺少 SV 权重的准备目录中生成参考包，重启后复用磁盘缓存。CPU ORT 和 MLX 的固定输入声学波形与 PyTorch 对照，MLX 同时覆盖绑定参考及错峰。CPU 的 HTTP 接口实测 V2 ↔ V2ProPlus 切换与错误恢复。[权重回归](../../tests/test_v2_weights.py) · [服务回归](../../tests/test_v2_support.py) | CUDA / DirectML 驱动和 Windows 整合包首次使用、更多社区声线、长文及人工听感。两种 FP16 图已在 Mac 上转换并用 CPU EP 回放 |
 | V5 声学与服务 | Apple M4 上，官方 Turbo、Dev 的 CPU ORT 与原生 MLX 声学输出均已对照上游。Turbo 从原始 GPT / S2 权重经两端 HTTP 生成 48 kHz 英语短句，同 WAV 换转写仅新增联合缓存。MLX 热切至 Dev 后按默认参数完成合成。小型图与替身另覆盖跨窗、取消、失败恢复及 CUDA 私有进程协议。[M4 测试条件](../apple.md#验证) · [ORT 测试](../../tests/test_v5_ort.py) · [公共入口](../../tests/test_v5_inference.py) | Windows CPU、CUDA、DirectML 完整包首次使用与驱动执行，真实录音、多声线长文接缝、人工听感及性能 |
 | Windows 普通话整链 | [Ryzen 7 9700X 与 RTX 5070 Ti 的中日英整合包](../../research/notes/windows-mandarin-20261120.md)。从解压包导入 V2ProPlus 原始权重和中文参考录音，验证 CPU、CUDA、缓存与重启 | DirectML 普通话、更多声线和人工听感 |
 | Windows 日文整链 | [RTX 5060 / Sakura V2ProPlus 实测](https://github.com/Rvosy/SakuraTTS/blob/main/research/experiments/2026-09-20-windows-nvidia-backend.md)：原文到 WAV、长文、五参考及异常恢复 | 其他 GPU、其他权重、人工音色与自然度 |

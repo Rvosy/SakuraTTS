@@ -1,6 +1,6 @@
 # 快速开始
 
-Windows 完整包用户可从[整合包首次使用](../README.md#快速开始)开始。本文介绍 NVIDIA 源码安装，模型转换与日常合成分别使用准备环境和推理环境。CPU 与 DirectML 见 [CPU / DirectML 指南](cpu-amd.md)，Apple silicon 上的 V2Pro / V2ProPlus 见 [Apple 指南](apple.md)。
+Windows 完整包用户可从[整合包首次使用](../README.md#快速开始)开始。本文介绍 NVIDIA 源码安装，模型转换与日常合成分别使用准备环境和推理环境。CPU 与 DirectML 见 [CPU / DirectML 指南](cpu-amd.md)，Apple silicon 的原生推理见 [Apple 指南](apple.md)。
 
 ## 安装运行环境
 

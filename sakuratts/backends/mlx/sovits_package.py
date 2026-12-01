@@ -1,4 +1,4 @@
-"""Read a V2Pro/V2ProPlus native acoustic weight archive once."""
+"""Read a VITS native acoustic weight archive once."""
 
 from contextlib import contextmanager
 import json
@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from sakuratts.model import CFM_MLX, acoustic_family, acoustic_variant, validate_cfm_manifest
+from sakuratts.model import CFM_MLX, VITS_VARIANTS, acoustic_family, acoustic_variant, validate_cfm_manifest
 from sakuratts.module.reference_condition import sha256_file as sha256
 from sakuratts.module.weight_storage import read_fp32
 
@@ -18,8 +18,8 @@ def validate_manifest(manifest):
     if acoustic_family(manifest) == "cfm":
         validate_cfm_manifest(manifest, CFM_MLX)
         return
-    if acoustic_variant(manifest) not in ("v2Pro", "v2ProPlus"):
-        raise ValueError("MLX acoustic execution supports V2Pro and V2ProPlus")
+    if acoustic_variant(manifest) not in VITS_VARIANTS:
+        raise ValueError("MLX acoustic execution supports V2, V2Pro and V2ProPlus")
     if manifest.get("format") != "sakuratts-sovits-decode-fp32-v1":
         raise ValueError("MLX requires a native sakuratts-sovits-decode-fp32-v1 package, not ONNX")
 

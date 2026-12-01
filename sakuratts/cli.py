@@ -142,7 +142,7 @@ def main(argv=None):
         modes = [mode for language in languages for mode in LANGUAGE_PROFILES[language].modes]
         print(json.dumps({"backends": available_backends(), "languages": languages,
             "profiles": available_profiles(),
-            "experimental_backends": {"mlx": "Apple silicon, native FP32 V2Pro/V2ProPlus and V5 Turbo/Dev"},
+            "experimental_backends": {"mlx": "Apple silicon, native FP32 V2/V2Pro/V2ProPlus and V5 Turbo/Dev"},
             "language_modes": [*modes, "auto"],
             "scope": "Implemented components; driver availability and model compatibility are checked when loading."}))
         return 0

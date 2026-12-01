@@ -22,7 +22,7 @@
 
 SakuraTTS 使用 GPT-SoVITS 模型在本机合成语音。你可以把一段文本生成为 WAV，在 Python 脚本里处理音频，也可以让配音工具、聊天机器人或桌宠通过 HTTP 调用同一个服务。完整整合包能直接导入已有的 GPT `.ckpt`、SoVITS `.pth` 和参考录音，首次使用时自动转换并缓存。
 
-Windows 支持 CPU、NVIDIA CUDA 和 DirectML，Apple silicon 使用 MLX。CUDA 可以按显存选择四档配置。间歇使用语音的应用可以开启空闲休眠，在下次需要发声时再加载模型。设备、模型家族和原版 API v2 的兼容范围见[兼容矩阵](docs/specs/compatibility-matrix.md)。
+Windows 支持 CPU、NVIDIA CUDA 和 DirectML，Apple silicon 使用 MLX。四个后端都能转换用户提供的 V2、V2Pro、V2ProPlus 与 V5 权重，按现有档位执行推理。CUDA 可以按显存选择四档配置。间歇使用语音的应用可以开启空闲休眠，在下次需要发声时再加载模型。设备、模型家族和原版 API v2 的兼容范围见[兼容矩阵](docs/specs/compatibility-matrix.md)。
 
 ## 快速开始
 

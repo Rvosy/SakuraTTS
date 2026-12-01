@@ -1,6 +1,6 @@
 # API V2 使用说明
 
-SakuraTTS 提供 GPT-SoVITS API v2 的 GET / POST 合成接口。Windows 的 CPU、CUDA、DirectML 与 Apple silicon 的 MLX 使用同一 HTTP 入口。Windows 日英包支持日语、英语和日英混读，中日英包另支持普通话。Windows 整合包使用 V2ProPlus，Apple MLX 支持 V2Pro 和 V2ProPlus 的日文推理。各设备和模型的实测范围见[兼容矩阵](specs/compatibility-matrix.md)与 [Apple 指南](apple.md)。
+SakuraTTS 提供 GPT-SoVITS API v2 的 GET / POST 合成接口。Windows 的 CPU、CUDA、DirectML 与 Apple silicon 的 MLX 使用同一 HTTP 入口。Windows 日英包支持日语、英语和日英混读，中日英包另支持普通话。四个后端共用 V2、V2Pro、V2ProPlus 和 V5 Turbo / Dev 的权重切换接口。各设备和模型的实测范围见[兼容矩阵](specs/compatibility-matrix.md)与 [Apple 指南](apple.md)。
 
 这份文档用于客户端接入；部署细节见[快速开始](quickstart.md)，接口实现与生命周期见 [HTTP 服务配置](http-api.md)。对照版本固定为 GPT-SoVITS [`48b1a016`](https://github.com/RVC-Boss/GPT-SoVITS/blob/48b1a0169a28582a8984402f82cf438d3bfa6aca/api_v2.py)。
 

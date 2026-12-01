@@ -46,7 +46,7 @@ NVIDIA 默认使用 FP32。通过 YAML 导入原始权重时，服务会按所�
 3. 双击 `start-server.bat`。启动窗口显示实际配置路径，首次转换还会显示前端准备和权重转换进度。默认模式加载成功后显示“模型已加载”。看到“API 已启动”后，可通过 `/health` 查看 `model_loaded`。
 4. 按 [API V2 使用说明](api-v2-guide.md)提交 `/tts` 请求。首次使用新参考录音时会编码并缓存参考条件。合成过程中，终端会显示文本特征提取、GPT 采样及 SoVITS 合成。
 
-整合包自动识别 V2Pro、V2ProPlus、V5 Turbo 和 V5 Dev。V5 全量 S2 可直接搭配 GPT 转换。V5 LoRA 还需要对应变体的底模，可放在 LoRA 同目录，或在 YAML 的 `sakuratts.v5_base` 中指定。日英包支持日文和英文，中日英包另支持普通话。缺少启动配置时服务仍可接收状态查询，`/health` 会返回 `model_loaded: false`。
+整合包自动识别 V2、V2Pro、V2ProPlus、V5 Turbo 和 V5 Dev。V2 使用用户提供的 GPT 和 SoVITS 权重，参考音频只需 HuBERT 和 SoVITS 参考编码器。V5 全量 S2 可直接搭配 GPT 转换。V5 LoRA 还需要对应变体的底模，可放在 LoRA 同目录，或在 YAML 的 `sakuratts.v5_base` 中指定。日英包支持日文和英文，中日英包另支持普通话。缺少启动配置时服务仍可接收状态查询，`/health` 会返回 `model_loaded: false`。
 
 后台应用可加 `--runtime-mode managed`。首次转换也计入唤醒等待，慢机器可显式设置 `--wake-timeout-seconds 900`；普通重启命中缓存后不需要再次导出。第一次处理参考的时间也包含在请求时限内。准备默认使用 CPU FP32，主推理默认模式和精度不变。
 

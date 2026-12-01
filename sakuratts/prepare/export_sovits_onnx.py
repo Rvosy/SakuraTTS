@@ -165,10 +165,12 @@ def export(checkpoint, source, output, *, v5_base=None, v5_vocoder=None, v5_prec
     cases = []
     with torch.inference_mode():
         for tokens, phones in validation_cases:
-            inputs = (torch.randint(0, wrapper.codebook.shape[0], (1, 1, tokens), generator=generator),
-                      torch.randint(0, model.enc_p.text_embedding.num_embeddings, (1, phones), generator=generator),
-                      torch.randn(1, model.gin_channels, 1, generator=generator) * 0.05,
-                      torch.randn(1, model.ge_to512.out_features, 1, generator=generator) * 0.05,
+            codes = torch.randint(0, wrapper.codebook.shape[0], (1, 1, tokens), generator=generator)
+            text = torch.randint(0, model.enc_p.text_embedding.num_embeddings, (1, phones), generator=generator)
+            ge = torch.randn(1, model.gin_channels, 1, generator=generator) * 0.05
+            # Trace two distinct public inputs with the same V2 condition.
+            ge512 = ge.clone() if model_config["version"] == "v2" else torch.randn(1, 512, 1, generator=generator) * 0.05
+            inputs = (codes, text, ge, ge512,
                       torch.randn(1, model.inter_channels, tokens * 2, generator=generator),
                       torch.tensor(0.5, dtype=torch.float32))
             expected = {key: value.numpy() for key, value in official_prepared(model, inputs).items()}
@@ -244,7 +246,7 @@ def export(checkpoint, source, output, *, v5_base=None, v5_vocoder=None, v5_prec
         "inputs": {"codes": {"dtype": "int64", "shape": [1, 1, "tokens"]},
                    "phones": {"dtype": "int64", "shape": [1, "phones"]},
                    "ge": {"dtype": "float32", "shape": [1, model.gin_channels, 1]},
-                   "ge512": {"dtype": "float32", "shape": [1, model.ge_to512.out_features, 1]},
+                   "ge512": {"dtype": "float32", "shape": [1, 512, 1]},
                    "noise": {"dtype": "float32", "shape": [1, model.inter_channels, "tokens*2"]},
                    "noise_scale": {"dtype": "float32", "shape": []}},
         "graphs": graphs,
@@ -257,7 +259,8 @@ def export(checkpoint, source, output, *, v5_base=None, v5_vocoder=None, v5_prec
                        "opset": 17, "script_sha256": sha256(__file__),
                        "checkpoint_loader_sha256": sha256(Path(__file__).with_name("sovits_checkpoint.py")),
                        "relative_embedding_dynamic_rewrite": patched,
-                       "excluded_modules": ["enc_q", "ref_enc", "sv_emb", "prelu", "ge_to512", "ssl_proj"],
+                       "excluded_modules": [name for name in ("enc_q", "ref_enc", "sv_emb", "prelu", "ge_to512", "ssl_proj")
+                                            if hasattr(model, name)],
                        "weight_norm": "FP32 constant folding during export; no precision conversion",
                        "batch": "Exactly one complete unpadded request; no text or semantic truncation",
                        "speed": 1.0},

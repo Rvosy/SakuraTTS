@@ -88,6 +88,7 @@ class EngineFactory:
         engine.manifests = {"frontend": {}}
         engine.use_graph, engine.capacity = True, 2048
         engine.gpt_precision = engine.acoustic_precision = "fp16"
+        engine.acoustic_family = "vits"
         engine.acoustic_arena_shrink = True
         engine.acoustic_chunk_frames = None
         engine.acoustic_session_policy = "resident"

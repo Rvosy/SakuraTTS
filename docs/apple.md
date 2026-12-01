@@ -1,6 +1,6 @@
 # Apple M 系列推理
 
-`backend="mlx"` 支持原生 V2Pro、V2ProPlus、V5 Turbo 和 V5 Dev，声学精度均为 FP32。公共 Engine、CLI 和 HTTP 共用这条路径。原始 `.ckpt` / `.pth` 转换、新参考编码使用独立的 CPU 准备环境；日常推理不导入 PyTorch。
+`backend="mlx"` 支持原生 V2、V2Pro、V2ProPlus、V5 Turbo 和 V5 Dev，声学精度均为 FP32。公共 Engine、CLI 和 HTTP 共用这条路径。原始 `.ckpt` / `.pth` 转换、新参考编码使用独立的 CPU 准备环境；日常推理不导入 PyTorch。
 
 ## 整合包
 
@@ -35,7 +35,7 @@ sakuratts convert --backend mlx \
 sakuratts tts models/voice --backend mlx --text 'こんにちは。' --output outputs/hello.wav
 ```
 
-已有预制资源仍可用 `sakuratts convert --config OLD --output NEW` 打包。配置声明 `backend.preferred: mlx`。V2Pro / Plus 使用 `sakuratts-sovits-decode-fp32-v1`，V5 使用 `sakuratts-cfm-mlx-v1`，按条件编码、DiT 和 Vocoder 分别保存权重。
+已有预制资源仍可用 `sakuratts convert --config OLD --output NEW` 打包。配置声明 `backend.preferred: mlx`。V2 / Pro / Plus 使用 `sakuratts-sovits-decode-fp32-v1`，V5 使用 `sakuratts-cfm-mlx-v1`，按条件编码、DiT 和 Vocoder 分别保存权重。
 
 ```python
 from sakuratts import Engine
@@ -48,11 +48,11 @@ HTTP 可以读取预制模型，也可通过 `--tts-config` 指定原始权重�
 
 ## 精度与模型限制
 
-GPT Prefill 在 CPU 使用 FP64，decode 在 Metal 使用 FP32。V2Pro / Plus 声学 encoder 在 CPU 使用 FP32，flow / decoder 在 Metal 使用 FP32。V5 的条件编码、DiT 和 HiFi-GAN 均在 Metal 使用 FP32，原生采样率为 48 kHz。这些阶段写入合成报告。采用混合执行路径的数值依据见[历史真机实验](../research/notes/compatibility-evidence-20260920.md)。
+GPT Prefill 在 CPU 使用 FP64，decode 在 Metal 使用 FP32。V2 / Pro / Plus 声学 encoder 在 CPU 使用 FP32，flow / decoder 在 Metal 使用 FP32。V5 的条件编码、DiT 和 HiFi-GAN 均在 Metal 使用 FP32，原生采样率为 48 kHz。这些阶段写入合成报告。采用混合执行路径的数值依据见[历史真机实验](../research/notes/compatibility-evidence-20260920.md)。
 
 `fp32` 保留模型和请求缓存。`low-memory` 在语义生成后释放 GPT 请求状态。`minimum-memory` 让 GPT 与声学模型错峰加载，同时按顺序加载 V5 条件编码器、DiT 和 Vocoder。一次合成的全部窗口和迭代步共享同一个 DiT。定义集中在[推理档位](inference-profiles.md)。选择 MLX 不会自动切换其他后端。
 
-V2Pro 与 V2ProPlus 共用转换和推理路径，按检查点配置选择声码器宽度和上采样参数。参考条件必须与声学模型家族一致。V5 参考 mel 和风格条件来自音频，参考条件编码还使用当前转写的音素。Turbo 默认 4 步、CFG 0，Dev 默认 32 步、CFG 1.30。
+V2、V2Pro 与 V2ProPlus 共用转换和推理路径，按检查点配置选择声码器宽度和上采样参数。参考条件必须与声学模型家族一致。V5 参考 mel 和风格条件来自音频，参考条件编码还使用当前转写的音素。Turbo 默认 4 步、CFG 0，Dev 默认 32 步、CFG 1.30。
 
 ## 验证
 

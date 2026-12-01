@@ -6,6 +6,7 @@ import json
 import math
 from pathlib import Path
 
+from sakuratts.model import VITS_VARIANTS
 from sakuratts.module.sovits import INPUT_NAMES
 from sakuratts.module.vocoder_receptive_field import VocoderReceptiveField
 
@@ -81,8 +82,8 @@ def validate_chunked_package(root, manifest, *, diagnostic, allow_experimental_f
     if diagnostic:
         raise ValueError("Chunk packages do not support intermediate capture")
     dtype, config = manifest["dtype"], manifest["config"]
-    if dtype not in ("float16", "float32") or config["model"]["version"] not in ("v2Pro", "v2ProPlus"):
-        raise ValueError("Expected V2Pro/V2ProPlus FP32 or experimental FP16 acoustics")
+    if dtype not in ("float16", "float32") or config["model"]["version"] not in VITS_VARIANTS:
+        raise ValueError("Expected VITS FP32 or experimental FP16 acoustics")
     if (config["semantic_upsample_factor"] != 2 or config["semantic_hz"] != 25
             or any(type(v) is not int or v < 1 for v in config["model"]["upsample_rates"])):
         raise ValueError("Chunk packages require the supported 25 Hz acoustic conversion")

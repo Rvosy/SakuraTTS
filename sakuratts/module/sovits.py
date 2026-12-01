@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from sakuratts.model import CFM_ONNX, acoustic_family, acoustic_variant, validate_cfm_manifest
+from sakuratts.model import CFM_ONNX, VITS_VARIANTS, acoustic_family, acoustic_variant, validate_cfm_manifest
 
 
 FORMAT = "sakuratts-sovits-onnx-v1"
@@ -61,8 +61,8 @@ def read_manifest(package, *, manifest=None, diagnostic=False, allow_experimenta
     if acoustic_session_policy != "resident":
         raise ValueError("Whole-graph acoustic packages require acoustic_session_policy=resident")
     if (manifest["format"] != FORMAT or manifest["dtype"] not in ("float32", "float16")
-            or acoustic_variant(manifest) not in ("v2Pro", "v2ProPlus")):
-        raise ValueError("Expected a V2Pro/V2ProPlus ONNX acoustic package")
+            or acoustic_variant(manifest) not in VITS_VARIANTS):
+        raise ValueError("Expected a VITS ONNX acoustic package")
     if manifest["dtype"] == "float16":
         if not allow_experimental_fp16:
             raise ValueError("FP16 acoustic packages require allow_experimental_fp16=True")

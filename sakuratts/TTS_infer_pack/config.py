@@ -1,7 +1,7 @@
 """Read upstream configuration without loading inference resources."""
 
 from pathlib import Path
-from ..model import V5_VARIANTS
+from ..model import V5_VARIANTS, VITS_VARIANTS
 
 
 def find_tts_config(model, path, root=Path(".")):
@@ -48,8 +48,8 @@ def read_inference_configuration(model=None, *, tts_config=None, profile=None):
             if custom.get("is_half", False) and profile is None and settings.get("profile") is None:
                 raise NotImplementedError("Select a SakuraTTS profile with --profile or sakuratts.profile "
                                           "when the imported configuration sets is_half: true")
-            if custom.get("version", "v2ProPlus") not in ("v2Pro", "v2ProPlus", *V5_VARIANTS):
-                raise NotImplementedError("Supported acoustic versions: v2Pro, v2ProPlus, v5turbo, v5dev")
+            if custom.get("version", "v2ProPlus") not in (*VITS_VARIANTS, *V5_VARIANTS):
+                raise NotImplementedError("Supported acoustic versions: v2, v2Pro, v2ProPlus, v5turbo, v5dev")
             model = model or settings.get("model")
             for key, field in (("gpt", "t2s_weights_path"), ("sovits", "vits_weights_path")):
                 if custom.get(field):
