@@ -101,14 +101,30 @@ class JointReferenceCache:
 
     def __init__(self):
         self.directory = None
+        self._disk_prefix = ()
         self.features = OrderedDict()
+
+    def configure_disk(self, directory, backend, package_id):
+        self.directory = directory
+        self._disk_prefix = (backend.encode(), package_id.encode())
+
+    @staticmethod
+    def _save(path, features):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+        staged = Path(temporary.name)
+        try:
+            with temporary:
+                np.save(temporary, features, allow_pickle=False)
+            staged.replace(path)
+        finally:
+            staged.unlink(missing_ok=True)
 
     def bind(self, reference, acoustic):
         identity = reference.manifest["identity"]
         phones = reference.reference_phones
-        # The cache instance belongs to one immutable acoustic package. The disk
-        # directory also identifies the backend and the converted package.
-        key = (identity["audio_sha256"], reference.prompt_semantic.tobytes(),
+        # In memory, each cache instance belongs to one immutable acoustic package.
+        key = (identity["audio_sha256"].encode(), reference.prompt_semantic.tobytes(),
                reference.ge.tobytes(), phones.tobytes())
         if key in self.features:
             self.features.move_to_end(key)
@@ -116,9 +132,10 @@ class JointReferenceCache:
             path = None
             if self.directory is not None:
                 digest = hashlib.sha256()
-                for value in key[1:]:
+                for value in (*self._disk_prefix, *key):
+                    digest.update(len(value).to_bytes(8, "big"))
                     digest.update(value)
-                path = self.directory / key[0] / (digest.hexdigest() + ".npy")
+                path = self.directory / (digest.hexdigest() + ".npy")
             features = None
             if path is not None and path.is_file():
                 try:
@@ -130,11 +147,7 @@ class JointReferenceCache:
                                                      phones[None, :], reference.ge)
                 if path is not None:
                     try:
-                        path.parent.mkdir(parents=True, exist_ok=True)
-                        with tempfile.TemporaryDirectory(dir=path.parent) as directory:
-                            staged = Path(directory) / "features.npy"
-                            np.save(staged, features, allow_pickle=False)
-                            staged.replace(path)
+                        self._save(path, features)
                     except OSError as error:
                         logging.getLogger(__name__).debug("参考条件保存在内存，磁盘缓存写入失败 | %s", error)
             features.setflags(write=False)

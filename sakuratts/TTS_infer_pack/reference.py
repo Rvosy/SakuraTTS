@@ -40,8 +40,8 @@ class ReferenceCache:
             if "base_checkpoint_sha256" in acoustic["source"]:
                 self.identity["base_checkpoint_sha256"] = acoustic["source"]["base_checkpoint_sha256"]
             package_id = sha256_file(runtime.packages["sovits"] / "manifest.json")
-            runtime.joint_reference_cache.directory = (Path(settings.get("cache_dir", ".cache/sakuratts"))
-                / "reference-features" / runtime.name / package_id)
+            directory = Path(settings.get("cache_dir", ".cache/sakuratts")) / "reference-features"
+            runtime.joint_reference_cache.configure_disk(directory, runtime.name, package_id)
         self.paths = [] if settings.get("cnhubert") else [engine.model.path.parent / path
                       for path in engine.model.runtime_config.get("references", {}).values()]
 

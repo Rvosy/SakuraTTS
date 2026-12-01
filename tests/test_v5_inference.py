@@ -1,5 +1,6 @@
 """V5 request defaults, reference binding, profiles and live model switching."""
 
+from dataclasses import replace
 import json
 from pathlib import Path
 import tempfile
@@ -13,7 +14,7 @@ from sakuratts.TTS_infer_pack.config import read_inference_configuration
 from sakuratts.TTS_infer_pack.reference import ReferenceCache
 from sakuratts.TTS_infer_pack.TTS import Inference
 from sakuratts.model import CFM_ONNX, Model, cfm_parameters
-from sakuratts.module.reference_condition import CFM_FORMAT, JointReferenceCache, sha256_file
+from sakuratts.module.reference_condition import CFM_FORMAT, JointReferenceCache, PreparedReference, sha256_file
 from sakuratts.profiles import available_profiles, resolve_cpu_acoustics, resolve_profile, validate_runtime_precision
 from test_nvidia_package_startup import fixture
 from test_synthesis import Frontend, GPT
@@ -150,7 +151,11 @@ class V5InferenceTests(unittest.TestCase):
                 cold_ref = cold.resolve(audio, "B", "en")
                 runtime.joint_reference_cache.bind(cold_ref, acoustic)
                 self.assertEqual(acoustic.encode_reference.call_count, 2)
-                for saved in runtime.joint_reference_cache.directory.rglob("*.npy"):
+                cache_root = Path(settings["cache_dir"])
+                saved_features = list((cache_root / "reference-features").rglob("*.npy"))
+                self.assertEqual(len(saved_features), 2)
+                for saved in saved_features:
+                    self.assertLess(len(str(saved.relative_to(cache_root))), 100)
                     saved.write_bytes(b"")
                 runtime.joint_reference_cache = JointReferenceCache()
                 fresh = ReferenceCache(engine, settings)
@@ -161,6 +166,42 @@ class V5InferenceTests(unittest.TestCase):
                 extract.assert_called_once()
             cache.close()
             cold.close()
+
+    def test_joint_disk_key_separates_backend_package_and_array_boundaries(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        audio = root / "ref.wav"
+        audio.write_bytes(b"audio")
+        write_reference(root / "prepared", audio, "v5dev", phones=[0, 7])
+        reference = PreparedReference.load(root / "prepared")
+        # Moving a zero token across the all-zero ge leaves the concatenated bytes identical.
+        shifted = replace(reference, prompt_semantic=np.array([0, 1, 0], np.int64),
+                          reference_phones=np.array([7], np.int64))
+        acoustic = Acoustic(manifest("v5dev"))
+        for calls, (backend, package, ref) in enumerate((
+            ("cpu", "dev", reference), ("cpu", "dev", shifted),
+            ("directml", "dev", reference), ("cpu", "turbo", reference),
+        ), start=1):
+            with self.subTest(backend=backend, package=package, tokens=ref.prompt_semantic.size):
+                cache = JointReferenceCache()
+                cache.configure_disk(root / "reference-features", backend, package)
+                cache.bind(ref, acoustic)
+                self.assertEqual(acoustic.encode_reference.call_count, calls)
+
+    def test_joint_disk_write_failure_cleans_temporary_file_and_keeps_memory_hit(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        audio = root / "ref.wav"
+        audio.write_bytes(b"audio")
+        write_reference(root / "prepared", audio, "v5dev", phones=[7])
+        reference = PreparedReference.load(root / "prepared")
+        directory = root / "reference-features"
+        cache = JointReferenceCache()
+        cache.configure_disk(directory, "cpu", "dev")
+        acoustic = Acoustic(manifest("v5dev"))
+        with patch.object(Path, "replace", side_effect=PermissionError("read-only")):
+            first = cache.bind(reference, acoustic)
+        self.assertEqual(list(directory.iterdir()), [])
+        self.assertIs(cache.bind(reference, acoustic).fea_ref, first.fea_ref)
+        acoustic.encode_reference.assert_called_once()
 
     def test_yaml_and_public_engine_use_the_active_variant(self):
         from sakuratts import Engine
