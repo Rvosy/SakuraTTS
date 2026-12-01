@@ -18,21 +18,47 @@ def acoustic_converter(backend):
     return "convert_sovits_mlx.py" if backend == "mlx" else "export_sovits_onnx.py"
 
 
-def _preparation_identity(backend, experimental=None, *, kind=None):
+def model_workers(frontend_manifest, preparation_python, workers):
+    if not workers and frontend_manifest.get("japanese_g2p", {}).get("implementation") == "pyopenjtalk-classic":
+        return {"acoustic_python": os.path.abspath(preparation_python)}
+    return workers
+
+
+def v5_precision(backend, options):
+    if backend == "directml" or backend == "cuda" and (options or {}).get("allow_experimental_acoustic_fp16"):
+        return "fp16"
+    return "fp32"
+
+
+def acoustic_arguments(backend, experimental, v5_base, v5_vocoder):
+    args = [] if backend == "mlx" else ["--v5-precision", v5_precision(backend, experimental)]
+    for flag, path in (("--v5-base", v5_base), ("--v5-vocoder", v5_vocoder)):
+        if path:
+            args += [flag, str(Path(path).resolve())]
+    return args
+
+
+def _preparation_identity(backend, experimental=None, *, kind=None, v5=None):
     """Cache the selected artifacts, independently of execution tuning."""
     from ..profiles import resolve_profile
     from ..module.reference_condition import sha256_file
     _, options = resolve_profile(backend, None, experimental)
     identity = {"backend": backend}
-    scripts = ["sovits_checkpoint.py"] if kind != "gpt" else []
+    scripts = ["sovits_checkpoint.py", "v5_resources.py"] if kind != "gpt" else []
+    if v5:
+        identity.update(family="cfm", variant=v5[0], sample_rate=48000, precision=v5_precision(backend, options),
+                        reference_format="sakuratts-cfm-reference-v1", roles=["decode_encp", "estimator", "vocoder"])
+        scripts.append("export_v5_mlx.py" if backend == "mlx" else "export_v5_onnx.py")
+        if v5_precision(backend, options) == "fp16":
+            scripts.append("conv_transpose_polyphase.py")
     if kind != "sovits" and backend in ("cpu", "directml"):
         scripts += ["prepare_backend.py", "export_gpt_onnx.py"]
     if kind != "sovits" and backend == "directml":
         identity["capacity"] = options["capacity"]
         scripts += ["export_gpt_directml.py"]
-    if kind != "gpt" and backend == "directml":
+    if not v5 and kind != "gpt" and backend == "directml":
         scripts += ["export_sovits_fp16.py", "conv_transpose_polyphase.py"]
-    if kind != "gpt" and backend in ("cpu", "cuda") and (experimental or {}).get("acoustic_chunk_frames") is not None:
+    if not v5 and kind != "gpt" and backend in ("cpu", "cuda") and (experimental or {}).get("acoustic_chunk_frames") is not None:
         identity["acoustic"] = "fp32-chunked" if backend == "cpu" else "fp16-chunked"
         scripts += ["export_sovits_chunks.py", "export_sovits_fp16.py",
                     "conv_transpose_polyphase.py", "split_sovits_vocoder.py", "vocoder_receptive_field.py"]
@@ -43,6 +69,9 @@ def _preparation_identity(backend, experimental=None, *, kind=None):
 
 def _prepare_backend(kind, package, *, backend, python, experimental=None):
     """Finish target resources inside the caller's unpublished staging directory."""
+    manifest = package / "manifest.json"
+    if kind == "sovits" and manifest.is_file() and json.loads(manifest.read_text(encoding="utf-8")).get("family") == "cfm":
+        return package
     if backend in ("cpu", "cuda") and kind == "sovits" and (experimental or {}).get("acoustic_chunk_frames") is not None:
         precision = "fp32" if backend == "cpu" else "fp16"
         logger.info("准备 %s %s 分块声学资源", backend, precision)
@@ -130,14 +159,33 @@ def package_model(config, output, *, name=None):
     return Model.load(output)
 
 
-def convert(*, gpt, sovits, official_source, output, reference=None, reference_text=None,
+def _prepare_transcript(frontend_path, frontend_python, text, language, output):
+    """Encode the transcript in the inference environment; audio encoding uses its own interpreter."""
+    import numpy as np
+    from ..TTS_infer_pack.frontend import load_frontend
+    from ..TTS_infer_pack.reference import punctuate_transcript
+    manifest = json.loads((frontend_path / "manifest.json").read_text(encoding="utf-8"))
+    frontend = load_frontend(frontend_path / "manifest.json",
+                             {"frontend_python": str(frontend_python)}, frontend_path, manifest)
+    try:
+        prompt = punctuate_transcript(text, language)
+        segment = frontend.text.segment(prompt, language)
+        np.savez(output, prompt=prompt, normalized=segment["norm_text"], phones=segment["phones"],
+                 bert=segment["bert_features"])
+    finally:
+        frontend.close()
+
+
+def convert(*, gpt, sovits, official_source, output, reference=None, reference_text=None, reference_language="ja",
             name=None, python=None, acoustic_python=None, frontend_python=None, language_model=None,
-            backend="cuda", experimental=None):
+            backend="cuda", experimental=None, v5_base=None, v5_vocoder=None):
     """Convert supported checkpoints; reference audio is optional."""
     from ..backends import require_backend
     backend = require_backend(backend)
     if bool(reference) != bool(reference_text and reference_text.strip()):
         raise ValueError("Supply both reference and reference_text, or neither")
+    if reference is None and reference_language != "ja":
+        raise ValueError("A reference recording and transcript are required with reference_language")
     paths = {key: Path(value).resolve(strict=True) for key, value in
              (("gpt", gpt), ("sovits", sovits), ("source", official_source))}
     output = Path(output).resolve()
@@ -146,47 +194,50 @@ def convert(*, gpt, sovits, official_source, output, reference=None, reference_t
     output = _destination(output)
     interpreter = os.path.abspath(python or sys.executable)
     os.stat(interpreter)
-    worker = os.path.abspath(acoustic_python) if acoustic_python else None
-    if worker:
-        os.stat(worker)
+    workers = {name: os.path.abspath(path) for name, path in (
+        ("acoustic_python", acoustic_python), ("frontend_python", frontend_python)) if path}
+    for path in workers.values():
+        os.stat(path)
     tools = Path(__file__).parent
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1")
     with tempfile.TemporaryDirectory(prefix=".sakuratts-convert-", dir=output.parent) as temporary:
         temporary = Path(temporary)
-        inputs = temporary / "inputs.json"
         refs = [] if reference is None else [{"audio": str(Path(reference).resolve(strict=True)),
-            "text": reference_text, "language": "ja", "tone": "reference"}]
-        inputs.write_text(json.dumps({"gpt": str(paths["gpt"]), "sovits": str(paths["sovits"]),
-            "references": refs}, ensure_ascii=False), encoding="utf-8")
+            "text": reference_text, "language": reference_language, "tone": "reference"}]
         prepared = temporary / "prepared"
         command = [interpreter, "-B", str(tools / "prepare_resources.py"),
-                   "--official-source", str(paths["source"]), "--inputs", str(inputs),
-                   "--output", str(prepared), "--python", interpreter]
-        if not refs:
-            command.append("--frontend-only")
+                   "--official-source", str(paths["source"]), "--output", str(prepared), "--python", interpreter]
+        if v5_base:
+            command += ["--v5-base", str(Path(v5_base).resolve())]
         if language_model:
             command += ["--language-model", str(Path(language_model).resolve(strict=True))]
-        logger.info("准备日英文本处理与参考资源")
-        run_conversion(command, env=env)
+        logger.info("准备文本处理与参考资源")
+        if not refs or reference_language != "ja":
+            run_conversion([*command, "--frontend-only"], env=env)
+        if reference_language != "ja":
+            features = temporary / "transcript.npz"
+            _prepare_transcript(prepared / "frontend", os.path.abspath(frontend_python or acoustic_python or interpreter),
+                                reference_text, reference_language, features)
+            refs[0]["text_features"] = str(features)
+        if refs:
+            inputs = temporary / "inputs.json"
+            inputs.write_text(json.dumps({"gpt": str(paths["gpt"]), "sovits": str(paths["sovits"]),
+                                         "references": refs}, ensure_ascii=False), encoding="utf-8")
+            run_conversion([*command, "--inputs", str(inputs)], env=env)
         for script, checkpoint, target in (("convert_gpt.py", paths["gpt"], "gpt"),
                                            (acoustic_converter(backend), paths["sovits"], "sovits")):
             logger.info("转换 %s 权重，首次准备需要一些时间", "GPT" if target == "gpt" else "SoVITS")
+            args = acoustic_arguments(backend, experimental, v5_base, v5_vocoder) if target == "sovits" else []
             run_conversion([interpreter, "-B", str(tools / script), "--checkpoint", str(checkpoint),
-                "--official-source", str(paths["source"]), "--output", str(prepared / target)], env=env)
+                "--official-source", str(paths["source"]), "--output", str(prepared / target), *args], env=env)
         _prepare_backend("gpt", prepared / "gpt", backend=backend, python=interpreter, experimental=experimental)
         acoustic = _prepare_backend("sovits", prepared / "sovits", backend=backend,
                                     python=interpreter, experimental=experimental)
+        frontend_manifest = json.loads((prepared / "frontend/manifest.json").read_text(encoding="utf-8"))
         config = {"format": "sakuratts-windows-config-v1", "gpt": "gpt", "sovits": "sovits",
                   "frontend": "frontend", "references": {"reference": "references/000"} if refs else {},
-                  "backend": {"preferred": backend}, "languages": ["ja", "en"]}
-        if worker:
-            config["acoustic_python"] = worker
-        elif not frontend_python and json.loads((prepared / "frontend/manifest.json").read_text(encoding="utf-8")).get(
-                "japanese_g2p", {}).get("implementation") == "pyopenjtalk-classic":
-            config["acoustic_python"] = interpreter
-        if frontend_python:
-            os.stat(frontend_python)
-            config["frontend_python"] = os.path.abspath(frontend_python)
+                  "backend": {"preferred": backend}, "languages": ["ja", "en", "zh"] if "chinese_g2p" in frontend_manifest else ["ja", "en"]}
+        config.update(model_workers(frontend_manifest, interpreter, workers))
         staged = temporary / "model"
         staged.mkdir()
         for source, target in ((prepared / "gpt", "gpt"), (acoustic, "acoustic"), (prepared / "frontend", "frontend")):
@@ -209,7 +260,8 @@ def convert(*, gpt, sovits, official_source, output, reference=None, reference_t
         return model
 
 
-def prepare_reference(*, gpt, sovits, audio, text, frontend, official_source, python, output, cnhubert=None, runner=None):
+def prepare_reference(*, gpt, sovits, audio, text, frontend, official_source, python, output,
+                      cnhubert=None, v5_base=None, runner=None):
     """Encode raw reference audio in the separate preparation interpreter."""
     output = _destination(output)
     frontend = Path(frontend).resolve(strict=True)
@@ -221,7 +273,7 @@ def prepare_reference(*, gpt, sovits, audio, text, frontend, official_source, py
         inputs = root / "inputs.json"
         inputs.write_text(json.dumps({"gpt": str(Path(gpt).resolve(strict=True)),
             "sovits": str(Path(sovits).resolve(strict=True)), "references": [{
-                "audio": str(Path(audio).resolve(strict=True)), "text": text,
+                "audio": str(Path(audio).resolve(strict=True)), "text": text, "audio_only": text is None,
                 "language": "ja", "tone": "reference"}]}, ensure_ascii=False), encoding="utf-8")
         script = Path(__file__).parent / "prepare_resources.py"
         command = [str(python), "-B", str(script), "--official-source", str(source),
@@ -230,12 +282,15 @@ def prepare_reference(*, gpt, sovits, audio, text, frontend, official_source, py
         command += ["--cache-dir", str(output.parent / ".preparation-cache")]
         if cnhubert:
             command += ["--cnhubert", str(Path(cnhubert).resolve(strict=True))]
+        if v5_base:
+            command += ["--v5-base", str(Path(v5_base).resolve(strict=True))]
         (runner or run_conversion)(command, env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1"))
         (root / "prepared/references/reference").rename(output)
     return output
 
 
-def convert_checkpoint(kind, checkpoint, output, *, official_source, python, backend="cuda", experimental=None):
+def convert_checkpoint(kind, checkpoint, output, *, official_source, python, backend="cuda", experimental=None,
+                       v5_base=None, v5_vocoder=None):
     """Publish one converted checkpoint only after its converter succeeds."""
     scripts = {"gpt": "convert_gpt.py", "sovits": acoustic_converter(backend)}
     script = Path(__file__).parent / scripts[kind]
@@ -245,8 +300,9 @@ def convert_checkpoint(kind, checkpoint, output, *, official_source, python, bac
         raise ValueError("Conversion cache must be outside the official source")
     with tempfile.TemporaryDirectory(prefix=".sakuratts-weight-", dir=output.parent) as temporary:
         staged = Path(temporary) / "model"
+        args = acoustic_arguments(backend, experimental, v5_base, v5_vocoder) if kind == "sovits" else []
         run_conversion([str(python), "-B", str(script), "--checkpoint", str(Path(checkpoint).resolve(strict=True)),
-            "--official-source", str(source), "--output", str(staged)],
+            "--official-source", str(source), "--output", str(staged), *args],
             env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1"))
         prepared = _prepare_backend(kind, staged, backend=backend, python=python, experimental=experimental)
         prepared.rename(output)

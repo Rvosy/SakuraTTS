@@ -1,26 +1,28 @@
 # API V2 使用说明
 
-SakuraTTS 只以 GPT-SoVITS 的 `api_v2.py` 作为 HTTP 兼容目标。当前可用于 Windows / NVIDIA、V2ProPlus 模型的日文合成，加入[英文资源](english-frontend.md)后可处理英文与日英混合。Apple silicon 的 MLX／V2Pro / V2ProPlus 使用同一 HTTP 入口，安装与准备方式见 [Apple 指南](apple.md)。尚未实现的 V2 功能返回 HTTP 400。旧版 `api.py` 协议、Gradio 接口和原版 Python 调用接口不在兼容范围内。
+SakuraTTS 提供 GPT-SoVITS API v2 的 GET / POST 合成接口。Windows 的 CPU、CUDA、DirectML 与 Apple silicon 的 MLX 使用同一 HTTP 入口。Windows 日英包支持日语、英语和日英混读，中日英包另支持普通话。Windows 整合包使用 V2ProPlus，Apple MLX 支持 V2Pro 和 V2ProPlus 的日文推理。各设备和模型的实测范围见[兼容矩阵](specs/compatibility-matrix.md)与 [Apple 指南](apple.md)。
 
 这份文档用于客户端接入；部署细节见[快速开始](quickstart.md)，接口实现与生命周期见 [HTTP 服务配置](http-api.md)。对照版本固定为 GPT-SoVITS [`48b1a016`](https://github.com/RVC-Boss/GPT-SoVITS/blob/48b1a0169a28582a8984402f82cf438d3bfa6aca/api_v2.py)。
 
 ## 启动服务
 
-使用[完整整合包](portable-bundle.md)时，将包内的 `configs/tts_infer.example.yaml` 复制为 `configs/tts_infer.yaml`，填写自己的 GPT 和 SoVITS 权重路径；准备组件与解释器位置由整合包绑定。源码安装则先按[Windows 准备指南](setup-windows-nvidia.md)准备运行环境、模型和日文资源，再复制 [配置示例](../examples/tts_infer.example.yaml)，填写权重、源码和解释器路径。完成后启动：
+使用 [Windows 完整整合包](portable-bundle.md)时，将对应后端的配置模板复制为 `configs/tts_infer.yaml`，填写 `custom.t2s_weights_path`（GPT `.ckpt`）和 `custom.vits_weights_path`（SoVITS `.pth`）。双击 `start-server.bat`，或在终端指定配置文件。
 
 ```powershell
 .\start-server.bat -c configs/tts_infer.yaml
 ```
 
-源码安装也可运行：
+[Mac 完整包](apple.md#整合包)使用 `start-server.command`。Windows NVIDIA 源码安装先按[准备指南](setup-windows-nvidia.md)安装依赖，再将[源码配置示例](../examples/tts_infer.example.yaml)复制到 `configs/tts_infer.yaml`，填写权重、官方源码和解释器路径。在仓库根目录运行以下命令。
 
 ```powershell
 python api_v2.py -a 127.0.0.1 -p 9880 -c configs/tts_infer.yaml
 ```
 
-默认地址是 `http://127.0.0.1:9880`。浏览器打开 `/docs` 可查看接口字段，`/health` 可查询模型状态。无配置时服务可以启动，但不能合成；无参数启动优先读取 `configs/tts_infer.yaml`，其次读取 `GPT_SoVITS/configs/tts_infer.yaml`。
+默认地址是 `http://127.0.0.1:9880`。省略模型位置和 `-c` 时，服务依次查找 `configs/tts_infer.yaml` 和 `GPT_SoVITS/configs/tts_infer.yaml`。启动窗口显示选中的配置文件路径。模型就绪时，默认 `direct` 模式显示“模型已加载”。配置了模型的 `managed` 模式显示“模型已配置，等待唤醒”。没有模型配置时显示“尚未配置模型”。
 
-原始 `.ckpt` / `.pth` 权重转换，以及首次使用新的参考音频，都需要准备组件；完整包已携带独立解释器、所需官方源码与公共辅助资源，用户提供自己的发声模型和参考音频。精简推理包需要补齐匹配组件，或使用已准备且匹配的资源；安装 HTTP 依赖不会补齐这些组件。配置示例使用 `device: cuda`、`version: v2ProPlus`、`is_half: false`；精度档位通过[推理档位配置](inference-profiles.md)选择。API v2 是接口版本，不代表支持全部 V2 模型家族。
+看到“API 已启动”后可访问 `/health`。空闲服务的 `status` 为 `ready`，模型加载状态由 `model_loaded` 给出。浏览器访问 `/docs` 可查看请求字段。
+
+转换原始权重和编码新参考录音需要准备组件。完整包自带独立解释器、所需官方源码和公共辅助资源，用户提供发声模型和参考录音。精简包可使用已有转换模型和匹配的参考条件，也可补装匹配的准备组件。导入原版 YAML 时，若 `is_half: true`，须另用 `--profile` 或 `sakuratts.profile` 选择 SakuraTTS 档位。[推理档位](inference-profiles.md)
 
 请求中的模型和音频路径都是**服务所在机器上的路径**。它们不是文件上传字段；建议传绝对路径。默认 `direct` 模式在启动时加载模型，第一次请求还可能需要编译内核或准备参考条件。
 
@@ -31,18 +33,16 @@ python api_v2.py -a 127.0.0.1 -p 9880 -c configs/tts_infer.yaml
 | `POST /tts` | JSON 请求，返回音频 | 当前支持的语言、采样与输出参数见下表 |
 | `GET /tts` | 查询参数，返回音频 | 与 POST 共用字段、默认值和校验 |
 | `GET /set_gpt_weights?weights_path=...` | 切换 GPT 权重 | 支持范围内的原始 `.ckpt` 或转换后的 GPT 目录；先配置初始模型与准备环境 |
-| `GET /set_sovits_weights?weights_path=...` | 切换 SoVITS 权重 | 支持范围内的原始 `.pth` 或转换后的声学目录 |
+| `GET /set_sovits_weights?weights_path=...` | 切换 SoVITS 权重 | 支持范围内的原始 `.pth` 或转换后的声学目录，须匹配当前后端和档位 |
 | `GET /set_refer_audio?refer_audio_path=...` | 预先准备参考音频条件 | `/tts` 仍须传参考路径、转写和语言 |
 | `GET /control?command=exit` | 结束独立服务 | 等待资源清理；嵌入 ASGI 时需宿主提供控制回调 |
 | `GET /control?command=restart` | 重启服务状态 | 恢复启动配置，运行中切换的权重不会写回配置；PID 不保证变化 |
 
-`GET /health`、`GET /models`、`GET /docs` 和 `GET /openapi.json` 是附加查询接口。需要空闲休眠、提前唤醒时，可选用[后台控制模式](http-api.md#可选后台控制模式)，它不改变 `/tts` 的参数约定。
+`GET /health` 查询服务与模型状态，`GET /models` 返回当前模型信息，无模型时返回 `[]`。`GET /docs` 和 `GET /openapi.json` 提供接口定义。需要空闲休眠、提前唤醒时，可选用[后台控制模式](http-api.md#可选后台控制模式)。
 
 仓库保留的 `api.py` 启动脚本也启动这套 V2 服务。旧协议的 `/`、`/set_model`、`/change_refer` 返回 404，不能因为启动文件同名就沿用旧客户端协议。
 
 ## 发起一次合成
-
-`parallel_infer` 可省略，也接受 `true` / `false`。当前单项批次按顺序执行。
 
 下面的示例只使用 Python 标准库。替换参考路径和对应的真实日文转写后执行：
 
@@ -110,13 +110,13 @@ with urlopen("http://127.0.0.1:9880/tts?" + urlencode(params)) as response:
 | 字段 | 默认值 | 当前行为 |
 | --- | --- | --- |
 | `text` | `null` | 必须传非空目标文本 |
-| `text_lang` | `null` | `ja`、`all_ja`、`en` 或 `auto`；英文段需配置英文资源 |
+| `text_lang` | `null` | `ja`、`all_ja`、`en`、`zh`、`all_zh` 或 `auto`。处理中文或英文的段落需要对应前端资源 |
 | `ref_audio_path` | `null` | 必须传服务端可读的参考音频路径 |
 | `aux_ref_audio_paths` | `null` | 多参考未实现；`null` / 空数组可用，非空数组返回 400 |
 | `prompt_lang` | `null` | 同上，独立于目标语言生效 |
 | `prompt_text` | `""` | 当前必须传参考音频的非空转写；无转写推理返回 400 |
 
-切换语言通过每次请求的 `text_lang` / `prompt_lang` 完成，没有单独的语言切换路由。英文与日英混合的依赖、资源准备和 `auto` 检测限制见[英文前端](english-frontend.md)。中文、韩语和粤语处理器尚未接入，检测到这些语言段会返回 400。
+每次请求可以单独选择目标语言和参考录音的语言。`auto` 使用原版语言检测分段，遇到当前模型前端缺少的处理器会返回 HTTP 400。普通话用 `zh` 或 `all_zh`，韩语和粤语没有专用模式。参见[普通话请求示例](chinese-frontend.md)与[日英混合处理](english-frontend.md)。
 
 ### 分句与采样
 
@@ -124,11 +124,11 @@ with urlopen("http://127.0.0.1:9880/tts?" + urlencode(params)) as response:
 | --- | --- | --- |
 | `text_split_method` | `"cut5"` | 支持 `cut0`～`cut5`；其他值返回 400 |
 | `top_k` | `15` | 已接入采样，必须 ≥ 1 |
-| `top_p` | `1` | 当前整条推理仅支持 `1`；其他合法值会在生成时被拒绝，核采样尚未贯通 |
+| `top_p` | `1` | 核采样阈值，范围为 `(0, 1]`。值越小，可供采样的候选越少；`1` 保留全部候选，再按温度和 `top_k` 采样 |
 | `temperature` | `1` | 已接入采样，必须为有限正数 |
 | `repetition_penalty` | `1.35` | 已接入重复惩罚，必须为有限正数 |
 | `seed` | `-1` | `-1` 随机；非负整数固定种子。同 seed 不保证与原版 Torch 输出相同 |
-| `batch_size` | `1` | 支持 `(0, 1]`，用于核采样 |
+| `batch_size` | `1` | 当前只支持单项批次，其他值返回 400 |
 | `batch_threshold` | `0.75` | 保留字段；当前单项批次中不改变批次划分 |
 | `split_bucket` | `true` | 非流式按文本长度排序推理后恢复音频顺序；按句流式自动关闭 |
 | `parallel_infer` | `true` | 接受；当前单项批次按顺序执行 |
@@ -137,18 +137,19 @@ with urlopen("http://127.0.0.1:9880/tts?" + urlencode(params)) as response:
 
 | 字段 | 默认值 | 当前行为 |
 | --- | --- | --- |
-| `speed_factor` | `1` | 非流式支持 `0.5`–`2.0`；非 `1` 值需要 FFmpeg，以保音高方式调整整段输出速度。流式仍只支持 `1` |
+| `speed_factor` | `1` | 非流式支持 `0.5`–`100`；非 `1` 值需要 FFmpeg，以保音高方式调整整段输出速度。流式只支持 `1` |
 | `fragment_interval` | `0.3` | 每片尾部的静音秒数，必须 ≥ 0 |
 | `media_type` | `"wav"` | 支持 `wav` / `raw`；`ogg` / `aac` 需 FFmpeg 分别提供 `libvorbis` / `aac` 编码器 |
 | `streaming_mode` | `false` | `0` / `false` 返回完整音频；`1` / `true` 按句返回；`2` / `3` 返回 400 |
-| `sample_steps` | `32` | 保留字段；当前 V2ProPlus 模型不使用它 |
+| `sample_steps` | 随模型 | V5 Turbo 默认 4 步，Dev 默认 32 步，可显式传正整数 |
+| `cfg_rate` | 随模型 | V5 Turbo 默认 0，Dev 默认 1.30，显式传 0 可关闭 CFG |
 | `super_sampling` | `false` | 超采样未实现，`true` 返回 400 |
 | `overlap_length` | `2` | 保留字段；当前模式 0 / 1 不使用它 |
 | `min_chunk_length` | `16` | 保留字段；当前模式 0 / 1 不使用它 |
 
-`batch_threshold`、`sample_steps`、`overlap_length` 和 `min_chunk_length` 可随原版请求一起传入，但修改它们不会启用新的能力。表外字段会被忽略。
+`batch_threshold`、`overlap_length` 和 `min_chunk_length` 可随原版请求一起传入，但修改它们不会启用新的能力。表外字段会被忽略。
 
-`speed_factor=0.9` 轻微放慢，整段时长约为原来的 `1/0.9`。调速使用 FFmpeg 的 [atempo](https://ffmpeg.org/ffmpeg-filters.html#atempo)，在模型生成后处理整段音频（包括片尾静音），不改变采样率，也不重新生成台词；这与上游模型内部调速的计算路径不同。`1` 保留原始 PCM。完整响应的 `X-SakuraTTS-Speed-Factor` 标明倍率，`X-SakuraTTS-Audio-Seconds` 是调整后的时长。缺少 FFmpeg、超出倍率范围或请求流式调速时，在推理和唤醒前返回 400。
+`speed_factor=0.9` 轻微放慢，整段时长约为原来的 `1/0.9`。调速使用 FFmpeg 的 [atempo](https://ffmpeg.org/ffmpeg-filters.html#atempo)，在模型生成后处理整段音频，包括片尾静音。超过 `2` 倍时分级处理。`1` 保留原始 PCM。完整响应的 `X-SakuraTTS-Speed-Factor` 标明倍率，`X-SakuraTTS-Audio-Seconds` 是调整后的时长。缺少 FFmpeg、超出倍率范围或请求流式调速时，在推理和唤醒前返回 400。
 
 按句流式需要客户端持续读取响应：每句话生成完成才发送这一片，尚不支持语义 Token 流式。WAV 模式先发送空数据长度的 WAV 头，再发送 PCM；直接保存后可能无法作为普通完整 WAV 播放。需要保存完整文件时使用 `streaming_mode=false`。RAW 为单声道 16 位小端 PCM，不包含采样率等文件头信息。
 
@@ -174,7 +175,7 @@ call("/set_refer_audio", refer_audio_path="D:/Voices/character.wav")
 
 成功返回 `{"message": "success"}`。两次权重切换是独立操作，应在都成功后再合成。`/set_refer_audio` 的参数名是 `refer_audio_path`；`/tts` 使用 `ref_audio_path`，并继续传入对应的 `prompt_text` 和 `prompt_lang`。
 
-切换只影响当前服务会话。需要下次启动仍使用这组模型时，修改本地启动配置。参考条件可缓存；修改参考转写或语言后会重新计算文本特征。
+切换只影响当前服务会话。固定使用另一套权重时，编辑 YAML 后重启。原始权重切换需要准备组件。参考条件可缓存；修改参考转写或语言后会重新计算文本特征。
 
 ## 出错时如何判断
 

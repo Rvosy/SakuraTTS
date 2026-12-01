@@ -73,7 +73,8 @@ class Engine:
     def synthesize(self, text, *, reference=None, seed=1234, language="ja",
                    split_method="cut0", top_k=15, top_p=1., temperature=1.,
                    repetition_penalty=1.35, early_stop_num=2700, cancel_requested=None,
-                   fragment_interval=0.3, on_fragment=None, collect_audio=True, split_bucket=False):
+                   fragment_interval=0.3, on_fragment=None, collect_audio=True, split_bucket=False,
+                   sample_steps=None, cfg_rate=None):
         if not self._lock.acquire(blocking=False):
             raise BusyError("This engine already has an active request")
         try:
@@ -84,7 +85,7 @@ class Engine:
                 temperature=temperature, repetition_penalty=repetition_penalty,
                 early_stop_num=early_stop_num, cancel_requested=cancel_requested,
                 fragment_interval=fragment_interval, on_fragment=on_fragment, collect_audio=collect_audio,
-                split_bucket=split_bucket)
+                split_bucket=split_bucket, sample_steps=sample_steps, cfg_rate=cfg_rate)
             if self.profile is not None:
                 report["profile"] = self.profile
             return Audio(pcm, report["sample_rate"], report)

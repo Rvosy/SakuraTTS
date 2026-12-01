@@ -1,13 +1,13 @@
-"""Experimental native V2Pro/V2ProPlus runtime for Apple silicon.
+"""Native VITS and CFM runtime for Apple silicon.
 
-Use the numerically screened CPU FP64 GPT prefill and CPU acoustic encoder.
-Autoregressive decode, acoustic flow and waveform decode execute on Metal in
-FP32.
+GPT prefill uses CPU FP64 and autoregressive decode uses Metal FP32.
+The VITS text encoder runs on CPU; V5 acoustic stages run on Metal.
 """
 
 from importlib import import_module
 import platform
 
+from sakuratts.model import acoustic_variant
 from sakuratts.TTS_infer_pack.runtime import InferenceRuntime
 
 
@@ -27,7 +27,8 @@ class MLXEngine(InferenceRuntime):
     name = "mlx"
 
     def __init__(self, config, *, policy="resident", capacity=2048,
-                 gpt_precision="fp32", load_references=True):
+                 gpt_precision="fp32", load_references=True, acoustic_session_policy=None,
+                 acoustic_chunk_frames=None):
         if policy not in ("resident", "release-state", "staged"):
             raise ValueError("Unknown model policy")
         if type(capacity) is not int or capacity < 1:
@@ -40,14 +41,20 @@ class MLXEngine(InferenceRuntime):
         self.gpt_prefill_query_chunk_size = None
         self.allow_experimental_acoustic_fp16 = False
         self.acoustic_arena_shrink = False
-        self.acoustic_chunk_frames = None
-        self.acoustic_session_policy = "resident"
+        self.acoustic_chunk_frames = acoustic_chunk_frames
+        if acoustic_session_policy not in (None, "resident", "staged"):
+            raise ValueError("Unknown acoustic session policy")
+        self.acoustic_session_policy = acoustic_session_policy
         self._prepare_model(config, load_references=load_references)
 
     def _validate_acoustic_package(self):
         from .sovits_package import validate_manifest
-        validate_manifest(self.manifests["sovits"])
-        self.acoustic_precision = "fp32"
+        super()._validate_acoustic_package(validate_manifest=validate_manifest)
+        if self.acoustic_chunk_frames is not None:
+            raise ValueError("The native MLX VITS decoder does not support acoustic_chunk_frames")
+        if self.acoustic_session_policy is None:
+            staged_cfm = self.policy == "staged" and self.acoustic_family == "cfm"
+            self.acoustic_session_policy = "staged" if staged_cfm else "resident"
 
     def _load_gpt(self):
         if self.gpt is None:
@@ -58,7 +65,16 @@ class MLXEngine(InferenceRuntime):
 
     def _load_sovits(self):
         if self.sovits is None:
+            if self.acoustic_family == "cfm":
+                from .cfm import MLXCFM
+                with self.mx.stream(self.mx.gpu):
+                    self.sovits = MLXCFM(self.packages["sovits"], self.manifests["sovits"],
+                                        session_policy=self.acoustic_session_policy)
+                return
             from .sovits import MLXSoVITS
+            if self.acoustic_session_policy == "staged":
+                self.sovits = MLXSoVITS.staged(self.packages["sovits"], self.manifests["sovits"])
+                return
             self.sovits = MLXSoVITS.load(self.packages["sovits"], device="gpu",
                 encoder_device="cpu", encoder_softmax="fp32", fold_weight_norm=False)
 
@@ -82,12 +98,14 @@ class MLXEngine(InferenceRuntime):
         report["precision"] = (
             "GPT CPU FP64 prefill, Metal FP32 decode; acoustic CPU FP32 encoder, "
             "Metal FP32 flow and decoder; experimental native MLX runtime")
+        if self.acoustic_family == "cfm":
+            report["precision"] = "GPT CPU FP64 prefill, Metal FP32 decode; Metal FP32 condition encoder, DiT and vocoder"
         return pcm, report
 
     def _execution_report(self):
         return {"backend": self.name, "experimental_backend": True,
-                "model_family": self.manifests["sovits"]["config"]["model"]["version"],
+                "model_family": acoustic_variant(self.manifests["sovits"]),
                 "gpt_device": "metal", "gpt_prefill_device": "cpu",
                 "gpt_prefill_precision": "fp64", "acoustic_device": "metal",
-                "acoustic_encoder_device": "cpu", "acoustic_encoder_softmax": "fp32",
-                "acoustic_format": "sakuratts-sovits-decode-fp32-v1"}
+                "acoustic_encoder_device": ("metal" if self.acoustic_family == "cfm" else "cpu"),
+                "acoustic_encoder_softmax": "fp32", "acoustic_format": self.manifests["sovits"]["format"]}

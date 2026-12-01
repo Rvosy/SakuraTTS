@@ -7,16 +7,17 @@ from functools import partial
 import io
 import logging
 import math
+from pathlib import Path
 import shutil
 import subprocess
 import threading
 import time
-from typing import Annotated, Optional, Union
+from typing import Annotated, Optional
 import wave
 
 from fastapi import Body, FastAPI, Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field
 from .engine import Audio, BusyError
 from .TTS_infer_pack.TTS import Inference
 from .runtime.cancellation import SynthesisCancelled
@@ -48,20 +49,14 @@ class SpeechRequest(BaseModel):
     fragment_interval: float = 0.3
     seed: int = -1
     media_type: str = "wav"
-    streaming_mode: Union[bool, int] = False
+    streaming_mode: int | bool = False
     parallel_infer: bool = True
     repetition_penalty: float = 1.35
-    sample_steps: int = 32
+    sample_steps: Optional[int] = None
+    cfg_rate: Optional[float] = None
     super_sampling: bool = False
     overlap_length: int = 2
     min_chunk_length: int = 16
-
-    @field_validator("streaming_mode", mode="before")
-    @classmethod
-    def parse_streaming_mode(cls, value):
-        if isinstance(value, str) and value in ("0", "1", "2", "3"):
-            return int(value)
-        return value
 
     def checked(self):
         request = self.model_dump()
@@ -79,8 +74,8 @@ class SpeechRequest(BaseModel):
         if request["streaming_mode"] not in (0, 1, 2, 3):
             raise ValueError("streaming_mode must be 0, 1, 2, 3 or true/false")
         unsupported = []
-        if not 0.5 <= request["speed_factor"] <= 2:
-            raise ValueError("speed_factor must be between 0.5 and 2")
+        if not 0.5 <= request["speed_factor"] <= 100:
+            raise ValueError("speed_factor must be between 0.5 and 100")
         if request["speed_factor"] != 1 and request["streaming_mode"]:
             unsupported.append("speed_factor != 1 with streaming")
         if request["batch_size"] != 1:
@@ -102,6 +97,10 @@ class SpeechRequest(BaseModel):
         for field in ("temperature", "repetition_penalty"):
             if request[field] <= 0:
                 raise ValueError(field + " must be finite and positive")
+        if request["sample_steps"] is not None and request["sample_steps"] < 1:
+            raise ValueError("sample_steps must be a positive integer")
+        if request["cfg_rate"] is not None and request["cfg_rate"] < 0:
+            raise ValueError("cfg_rate must be finite and nonnegative")
         if request["fragment_interval"] < 0:
             raise ValueError("fragment_interval must be nonnegative")
         if (request["speed_factor"] != 1 or request["media_type"] in ("ogg", "aac")) and not shutil.which("ffmpeg"):
@@ -114,10 +113,17 @@ def change_audio_tempo(audio, factor):
     if factor == 1:
         return audio
     started = time.perf_counter()
+    remaining = factor
+    filters = []
+    # A single atempo stage skips samples above 2x.
+    while remaining > 2:
+        filters.append("atempo=2")
+        remaining /= 2
+    filters.append(f"atempo={remaining}")
     result = subprocess.run([
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "s16le",
         "-ar", str(audio.sample_rate), "-ac", "1", "-i", "pipe:0",
-        "-af", f"atempo={factor}", "-f", "s16le", "pipe:1"],
+        "-af", ",".join(filters), "-f", "s16le", "pipe:1"],
         input=pcm_s16le_bytes(audio.pcm), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if result.returncode:
@@ -190,9 +196,10 @@ def create_app(model=None, *, tts_config=None, backend=None, profile=None, exper
         app.state.jobs = set()
         app.state.streams = set()
         app.state.inference = None
-        app.state.model_info = None
         app.state.runtime = None
         try:
+            if tts_config is not None:
+                logger.info("配置  %s", Path(tts_config).resolve())
             options = {"backend": backend} if backend is not None else {}
             if profile is not None:
                 options["profile"] = profile
@@ -205,12 +212,18 @@ def create_app(model=None, *, tts_config=None, backend=None, profile=None, exper
                 factory = partial(Inference, model, tts_config=tts_config, experimental=experimental, **options)
             inference = await asyncio.get_running_loop().run_in_executor(pool, factory)
             app.state.inference = inference
-            app.state.model_info = inference.info()
             if runtime_mode == "managed":
                 app.state.runtime = ManagedRuntime(inference, pool, idle_sleep_seconds=idle_sleep_seconds)
-                logger.info("控制模式已启动，推理进程按需唤醒")
-            elif inference.info() is None:
-                logger.warning("尚未加载模型，请通过 --tts-config 指定配置")
+                if inference.configured:
+                    logger.info("控制模式（managed）· 模型已配置，等待唤醒")
+                else:
+                    logger.warning("控制模式（managed）· 尚未配置模型，请通过 --tts-config 指定配置")
+            else:
+                app.state.model_info = inference.info()
+                if app.state.model_info is None:
+                    logger.warning("尚未配置模型，请通过 --tts-config 指定配置")
+                else:
+                    logger.info("模型已加载")
             logger.debug("No default reference audio. Specify ref_audio_path, prompt_text and prompt_lang in /tts.")
             yield
         finally:
@@ -231,7 +244,7 @@ def create_app(model=None, *, tts_config=None, backend=None, profile=None, exper
 
     app = FastAPI(title="SakuraTTS", version="0.1.0a1", lifespan=lifespan)
 
-    def start_job(operation, *, cancel_requested=None, preparation_failed=None, cancel_event=None):
+    def start_job(operation, *, cancel_requested=None, cancel_event=None):
         if app.state.busy:
             return None
         runtime = app.state.runtime
@@ -249,12 +262,7 @@ def create_app(model=None, *, tts_config=None, backend=None, profile=None, exper
                     cancel_event.set()
             try:
                 if runtime is not None:
-                    try:
-                        await runtime.ensure_awake(cancel_requested)
-                    except Exception as error:
-                        if preparation_failed is not None:
-                            await preparation_failed(error)
-                        raise
+                    await runtime.ensure_awake(cancel_requested)
                     # The IPC deadline cannot run while its audio callback is
                     # blocked by HTTP backpressure. Unblock that callback here.
                     timeout_handle = asyncio.get_running_loop().call_later(operation_timeout_seconds, expire)
@@ -270,7 +278,6 @@ def create_app(model=None, *, tts_config=None, backend=None, profile=None, exper
             finally:
                 if timeout_handle is not None:
                     timeout_handle.cancel()
-                app.state.model_info = app.state.inference.info()
                 app.state.busy = False
                 if runtime is not None:
                     runtime.end_operation(failure)
@@ -288,9 +295,10 @@ def create_app(model=None, *, tts_config=None, backend=None, profile=None, exper
 
     @app.get("/health")
     async def health():
-        info = app.state.model_info
-        loaded = info is not None
-        if app.state.runtime is not None:
+        if app.state.runtime is None:
+            info = app.state.model_info
+            loaded = info is not None
+        else:
             runtime_status = app.state.runtime.snapshot()
             info, loaded = runtime_status["model"], runtime_status["model_loaded"]
         return {"status": "busy" if app.state.busy else "ready", "model_loaded": loaded,
@@ -335,19 +343,26 @@ def create_app(model=None, *, tts_config=None, backend=None, profile=None, exper
             logger.exception("模型或参考音频操作失败")
             return error_response(error, message=failure_message)
 
+    async def change_weights(kind, weights_path):
+        if not weights_path:
+            return error_response(ValueError(f"{kind} weight path is required"))
+
+        def switch():
+            try:
+                app.state.inference.set_weights(kind, weights_path)
+            finally:
+                if app.state.runtime is None:
+                    app.state.model_info = app.state.inference.info()
+
+        return await run_control(switch, f"change {kind} weight failed")
+
     @app.get("/set_gpt_weights")
     async def set_gpt_weights(weights_path: Optional[str] = None):
-        if not weights_path:
-            return error_response(ValueError("gpt weight path is required"))
-        return await run_control(partial(app.state.inference.set_weights, "gpt", weights_path),
-                                 "change gpt weight failed")
+        return await change_weights("gpt", weights_path)
 
     @app.get("/set_sovits_weights")
     async def set_sovits_weights(weights_path: Optional[str] = None):
-        if not weights_path:
-            return error_response(ValueError("sovits weight path is required"))
-        return await run_control(partial(app.state.inference.set_weights, "sovits", weights_path),
-                                 "change sovits weight failed")
+        return await change_weights("sovits", weights_path)
 
     @app.get("/set_refer_audio")
     async def set_refer_audio(refer_audio_path: Optional[str] = None):
@@ -482,41 +497,27 @@ def create_app(model=None, *, tts_config=None, backend=None, profile=None, exper
             set_stage("音频发送")
             put((rate, encoded))
             set_stage(previous)
-        def synthesize():
-            try:
-                run_synthesis(values, on_fragment=fragment, cancel_requested=stop.is_set)
-            except Exception as error:
-                if not stop.is_set():
-                    put(error)
-                if app.state.runtime is not None:
-                    raise
-            finally:
-                put(None)
-        async def preparation_failed(error):
-            if not stop.is_set():
-                await queue.put(error)
-                await queue.put(None)
-        job = start_job(synthesize, cancel_requested=stop.is_set, preparation_failed=preparation_failed,
-                        cancel_event=stop)
+        operation = partial(run_synthesis, values, on_fragment=fragment, cancel_requested=stop.is_set)
+        job = start_job(operation, cancel_requested=stop.is_set, cancel_event=stop)
         if job is None:
             return busy_response()
         app.state.streams.add(stop)
 
         async def receive_item():
+            if queue.empty() and not job.done():
+                pending = asyncio.create_task(queue.get())
+                try:
+                    done, _ = await asyncio.wait({pending, job}, return_when=asyncio.FIRST_COMPLETED)
+                    if pending in done:
+                        return pending.result()
+                finally:
+                    if not pending.done():
+                        pending.cancel()
+                        await asyncio.gather(pending, return_exceptions=True)
             if not queue.empty():
                 return queue.get_nowait()
-            if job.done():
-                return job.exception() or None
-            pending = asyncio.create_task(queue.get())
-            try:
-                done, _ = await asyncio.wait({pending, job}, return_when=asyncio.FIRST_COMPLETED)
-                if pending in done:
-                    return pending.result()
-                return job.exception() or None
-            finally:
-                if not pending.done():
-                    pending.cancel()
-                    await asyncio.gather(pending, return_exceptions=True)
+            job.result()
+            return None
 
         try:
             first_task = asyncio.create_task(receive_item())
@@ -524,30 +525,26 @@ def create_app(model=None, *, tts_config=None, backend=None, profile=None, exper
             if disconnected:
                 app.state.streams.discard(stop)
                 return Response(status_code=499)
+            if first is None:
+                raise ValueError("No audio generated")
+        except Exception as error:
+            app.state.streams.discard(stop)
+            return error_response(error, synthesis=True)
         except BaseException:
             stop.set()
             app.state.streams.discard(stop)
             raise
-        if first is None or isinstance(first, Exception):
-            stop.set()
-            app.state.streams.discard(stop)
-            return error_response(first or ValueError("No audio generated"), synthesis=True)
         async def body():
             try:
                 if values["media_type"] == "wav":
                     yield wave_header(first[0])
                 yield first[1]
                 while True:
-                    if app.state.runtime is None:
-                        item = await queue.get()
-                    else:
-                        if stop.is_set():
-                            raise SynthesisCancelled("stream_output")
-                        item = await receive_item()
+                    if stop.is_set():
+                        raise SynthesisCancelled("stream_output")
+                    item = await receive_item()
                     if item is None:
                         return
-                    if isinstance(item, Exception):
-                        raise item
                     yield item[1]
             finally:
                 stop.set()

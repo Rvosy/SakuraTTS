@@ -2,7 +2,7 @@
 
 import os
 from pathlib import Path
-from ..model import Model
+from ..model import CFM_MLX, CFM_ONNX, Model, acoustic_family, acoustic_variant
 from ..engine import Engine
 from .config import read_inference_configuration
 
@@ -18,11 +18,9 @@ class Inference:
         self.model = None
         self.experimental = experimental
         self.reference_audio = None
-        model, self.settings = read_inference_configuration(model, tts_config=tts_config)
+        model, self.settings = read_inference_configuration(model, tts_config=tts_config, profile=profile)
         if self.settings.get("runtime_options"):
             self.experimental = {**self.settings["runtime_options"], **(experimental or {})}
-        if profile is not None:
-            self.settings["profile"] = profile
         if backend is not None:
             self.settings["backend"] = backend
         from ..profiles import resolve_profile, uses_staged_policy
@@ -55,11 +53,21 @@ class Inference:
             self.close()
             raise
 
-    def _activate(self, model):
+    def _activate(self, model, *, cached_conversion=False):
         from .reference import ReferenceCache
-        workers = {name: os.path.abspath(self.settings[name]) for name in ("acoustic_python", "frontend_python")
+        worker_fields = ("acoustic_python", "frontend_python")
+        workers = {name: os.path.abspath(self.settings[name]) for name in worker_fields
                    if self.settings.get(name)}
-        if workers:
+        if cached_conversion and any(name in model.manifest for name in worker_fields):
+            # A cached conversion can have been built with different worker overrides.
+            manifest = {key: value for key, value in model.manifest.items() if key not in worker_fields}
+            if not workers:
+                import json
+                from ..prepare.converter import model_workers
+                frontend = model.path.parent / manifest["frontend"] / "manifest.json"
+                workers = model_workers(json.loads(frontend.read_text(encoding="utf-8")), self.settings["python"], workers)
+            model = Model(model.path, dict(manifest, **workers))
+        elif workers:
             model = Model(model.path, dict(model.manifest, **workers))
         self.logger.info("加载 GPT / SoVITS…")
         self.logger.debug("Loading GPT and SoVITS weights: %s", model.path)
@@ -132,9 +140,11 @@ class Inference:
 
     def _convert_initial(self):
         from ..prepare.cache import prepare_initial_model
-        self._activate(prepare_initial_model(self.settings, self.experimental))
+        self._activate(prepare_initial_model(self.settings, self.experimental), cached_conversion=True)
 
     def set_weights(self, kind, weights_path):
+        if self.model is None:
+            raise ValueError("Configure both initial model weights and frontend resources in --tts-config first")
         import json
         from ..prepare.cache import prepare_checkpoint
         from ..module.reference_condition import sha256_file
@@ -142,11 +152,19 @@ class Inference:
         self.logger.debug("请求切换 %s 权重 | %s", kind.upper(), path)
         if path.is_file() and path.suffix.lower() in (".ckpt", ".pth"):
             digest = sha256_file(path)
-            if self.engine and self.engine._runtime.manifests[kind]["source"]["checkpoint_sha256"] == digest:
+            active = self.engine._runtime.manifests[kind] if self.engine else {}
+            matches = active.get("source", {}).get("checkpoint_sha256") == digest
+            if matches and acoustic_family(active) == "cfm" and self.settings.get("official_source"):
+                from ..prepare.v5_resources import conversion_resources
+                source = active["source"]
+                resources = conversion_resources(path, self.settings, acoustic_variant(active), "base_checkpoint_sha256" in source)
+                fields = {"v5_vocoder": "vocoder_sha256", "v5_base": "base_checkpoint_sha256"}
+                matches = all(sha256_file(file) == source.get(fields[key]) for key, file in resources.items())
+            if matches:
                 self.settings[kind + "_checkpoint"] = str(path)
                 self.logger.debug("%s 权重与当前一致，继续复用", kind.upper())
                 return
-            backend = self.settings.get("backend", self.model.backend if self.model is not None else "cuda")
+            backend = self.settings.get("backend", self.model.backend)
             converted = prepare_checkpoint(kind, path, digest, self.settings,
                                            backend=backend, experimental=self.experimental)
             checkpoint = str(path)
@@ -156,16 +174,17 @@ class Inference:
                 raise ValueError("weights_path must be an original checkpoint or a converted package directory")
             checkpoint = None
         manifest = json.loads((path / "manifest.json").read_text(encoding="utf-8"))
-        expected = "sakuratts-gpt-fp32-v1" if kind == "gpt" else "sakuratts-sovits-onnx-v1"
-        if kind == "sovits" and self.engine is not None and self.engine._runtime.name == "mlx":
-            expected = "sakuratts-sovits-decode-fp32-v1"
-        accepted = {expected}
-        if kind == "sovits" and self.settings.get("backend", self.model.backend if self.model else "cuda") in ("cpu", "cuda"):
+        backend = self.settings.get("backend", self.model.backend)
+        if kind == "gpt":
+            accepted = {"sakuratts-gpt-fp32-v1"}
+        elif backend == "mlx":
+            accepted = {"sakuratts-sovits-decode-fp32-v1", CFM_MLX}
+        else:
+            accepted = {"sakuratts-sovits-onnx-v1", CFM_ONNX}
+        if kind == "sovits" and backend in ("cpu", "cuda"):
             accepted.add("sakuratts-sovits-chunked-v1")
         if manifest.get("format") not in accepted:
             raise ValueError("Wrong model type for " + kind)
-        if self.model is None:
-            raise ValueError("Configure both initial model weights and frontend resources in --tts-config first")
         config = self.model.runtime_config
         root = self.model.path.parent
         for field in ("gpt", "sovits", "frontend", "acoustic_python", "frontend_python", "main_dictionary"):
@@ -203,7 +222,7 @@ class Inference:
 
     def tts(self, request, *, on_fragment=None, cancel_requested=None):
         import time
-        from ..runtime.logging import compact, request_id, set_stage
+        from ..runtime.logging import compact, log_text, request_id, set_stage
         request = dict(request)
         if request["seed"] == -1:
             import secrets
@@ -215,9 +234,9 @@ class Inference:
             raise ValueError("Model weights are not loaded; supply --tts-config or a prepared model configuration")
         started = time.perf_counter()
         self._log_weights(announce=False)
-        self.logger.debug("参考音频 | %s | 语言=%s | 转写=%r", request["ref_audio_path"],
-                         request["prompt_lang"], request["prompt_text"])
         set_stage("参考准备")
+        self.logger.debug("参考音频 | %s", request["ref_audio_path"])
+        log_text(self.logger, f"参考转写 [{request['prompt_lang']}]", request["prompt_text"])
         reference = self.references.resolve(request["ref_audio_path"], request["prompt_text"], request["prompt_lang"])
         reference_ms = (time.perf_counter() - started) * 1000
         self.logger.info("参考    %s · 已准备", compact(Path(request["ref_audio_path"]).name))
@@ -229,6 +248,7 @@ class Inference:
             temperature=request["temperature"], repetition_penalty=request["repetition_penalty"],
             fragment_interval=request["fragment_interval"], on_fragment=on_fragment,
             split_bucket=request["split_bucket"],
+            sample_steps=request.get("sample_steps"), cfg_rate=request.get("cfg_rate"),
             collect_audio=on_fragment is None, cancel_requested=cancel_requested)
         result.report["reference_ms"] = reference_ms
         result.report["reference_cache"] = self.references.cache_status
@@ -241,6 +261,9 @@ class Inference:
             return None
         info = self.engine.model.info()
         info["backend"] = self.engine._runtime.name
+        acoustic = self.engine._runtime.manifests["sovits"]
+        if acoustic_family(acoustic) == "cfm":
+            info.update(acoustic_family="cfm", variant=acoustic_variant(acoustic), sample_rate=acoustic["config"]["sample_rate"])
         info.pop("references", None)
         info.pop("default_reference", None)
         return info

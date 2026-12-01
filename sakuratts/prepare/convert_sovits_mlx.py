@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
-"""Export a V2Pro/V2ProPlus non-streaming decoder as an FP32 NPZ package.
+"""Export the inference weights of a VITS or V5 CFM decoder for MLX.
 
-PyTorch and official source are conversion dependencies. The package requires
-prepared ge/ge512 from the same checkpoint; the original model remains the
-reference preparation source. Weight normalization keeps its original g/v.
+PyTorch and official source are conversion dependencies. Reference audio is encoded with the original acoustic checkpoint.
 """
 
 from __future__ import annotations
@@ -22,10 +20,10 @@ import torch
 
 
 if __package__:
-    from .sovits_checkpoint import load_checkpoint, plain
+    from .sovits_checkpoint import load_checkpoint, load_v5_vocoder, plain
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from sovits_checkpoint import load_checkpoint, plain
+    from sovits_checkpoint import load_checkpoint, load_v5_vocoder, plain
 
 
 OFFICIAL_COMMIT = "48b1a0169a28582a8984402f82cf438d3bfa6aca"
@@ -80,7 +78,7 @@ def module_layout(module):
 
 
 def convert(checkpoint: Path, references: Path | None = None, *,
-            official_source: Path | None = None, output: Path | None = None):
+            official_source: Path | None = None, output: Path | None = None, v5_base=None, v5_vocoder=None):
     source = official_source if official_source is not None else references / "GPT-SoVITS"
     if official_source is None:
         commit = subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip()
@@ -89,7 +87,14 @@ def convert(checkpoint: Path, references: Path | None = None, *,
     else:
         commit = "source-sha256:" + sha256(source / "GPT_SoVITS/TTS_infer_pack/TTS.py")
     checkpoint_hash = sha256(checkpoint)
-    loaded = load_checkpoint(checkpoint, source)
+    loaded = load_checkpoint(checkpoint, source, v5_base=v5_base)
+    if loaded.model_config["version"] in ("v5turbo", "v5dev"):
+        if __package__:
+            from .export_v5_mlx import export
+        else:
+            from export_v5_mlx import export
+        return export(loaded, load_v5_vocoder(checkpoint, source, v5_vocoder), output,
+                      checkpoint=checkpoint, source=source)
     model, config, model_config, state = loaded.model, loaded.config, loaded.model_config, loaded.state
     expected_keys = {key for key in model.state_dict() if exported_key(key)}
     selected = {key for key in state if exported_key(key)}
@@ -137,10 +142,12 @@ def convert(checkpoint: Path, references: Path | None = None, *,
                 raise AssertionError(f"Exported bytes differ after archive roundtrip: {key}")
     shutil.copy2(__file__, destination / "convert_sovits.py")
     shutil.copy2(Path(__file__).with_name("sovits_checkpoint.py"), destination / "sovits_checkpoint.py")
+    shutil.copy2(Path(__file__).with_name("v5_resources.py"), destination / "v5_resources.py")
     shutil.copy2(source / "LICENSE", destination / "GPT-SoVITS-LICENSE")
     source_files = ["GPT_SoVITS/process_ckpt.py", "GPT_SoVITS/module/models.py", "GPT_SoVITS/text/symbols2.py"]
     source_files += [f"GPT_SoVITS/module/{name}.py" for name in ("modules", "attentions", "mrte_model", "quantize", "core_vq", "commons")]
     manifest = {
+        "family": "vits", "variant": model_config["version"], "reference_format": "sakuratts-prepared-reference-v1",
         "format": "sakuratts-sovits-decode-fp32-v1", "created_at_utc": timestamp,
         "architecture": "gpt-sovits-prepared-nonstreaming-decode", "dtype": "float32",
         "config": {"model": model_config, "sample_rate": config["data"]["sampling_rate"],
@@ -190,13 +197,16 @@ def main():
     parser.add_argument("--references", type=Path)
     parser.add_argument("--official-source", type=Path)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--v5-base", type=Path)
+    parser.add_argument("--v5-vocoder", type=Path)
     args = parser.parse_args()
     if bool(args.official_source) != bool(args.output) or not (args.references or args.official_source):
         parser.error("Supply --official-source with --output, or --references")
     torch.set_num_threads(4)
     print(json.dumps(convert(args.checkpoint.resolve(), args.references.resolve() if args.references else None,
                              official_source=args.official_source.resolve() if args.official_source else None,
-                             output=args.output.resolve() if args.output else None), indent=2))
+                             output=args.output.resolve() if args.output else None, v5_base=args.v5_base,
+                             v5_vocoder=args.v5_vocoder), indent=2))
 
 
 if __name__ == "__main__":

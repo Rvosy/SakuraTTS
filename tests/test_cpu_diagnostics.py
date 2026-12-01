@@ -216,6 +216,18 @@ class GPTPackageDiagnosticsTests(unittest.TestCase):
                             "session_policy": policy if chunked else "resident"})
         self.compute.assert_not_called()
 
+    def test_v5_doctor_reports_windowing_and_staged_sessions_on_gpu_profiles(self):
+        self.acoustic.update(format="sakuratts-cfm-onnx-v1", family="cfm", variant="v5turbo",
+                             dtype="float16", config={"model": {"version": "v5turbo"}})
+        (self.root / "sovits/manifest.json").write_text(json.dumps(self.acoustic), encoding="utf-8")
+        for backend, profile in (("cuda", "low-memory"), ("directml", "fp16")):
+            with self.subTest(backend=backend):
+                report = check_runtime_packages(self.config, backend=backend, profile=profile,
+                    experimental={"gpt_backend": "numpy", "acoustic_session_policy": "staged"})
+                self.assertEqual(report["acoustic_execution"], {
+                    "format": self.acoustic["format"], "chunk_frames": None, "session_policy": "staged"})
+        self.compute.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

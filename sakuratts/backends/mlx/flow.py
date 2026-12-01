@@ -25,6 +25,24 @@ def weight_normalize(g, v, dim):
     return v * (g / norm)
 
 
+def wavenet(conv, x, mask, ge, prefix, layers):
+    hidden = x.shape[-1]
+    output = mx.zeros_like(x)
+    condition = conv(ge, prefix + ".cond_layer")
+    for index in range(layers):
+        incoming = conv(x, f"{prefix}.in_layers.{index}")
+        offset = index * 2 * hidden
+        combined = incoming + condition[:, :, offset:offset + 2 * hidden]
+        activation = mx.tanh(combined[:, :, :hidden]) * mx.sigmoid(combined[:, :, hidden:])
+        residual_skip = conv(activation, f"{prefix}.res_skip_layers.{index}")
+        if index < layers - 1:
+            x = (x + residual_skip[:, :, :hidden]) * mask
+            output = output + residual_skip[:, :, hidden:]
+        else:
+            output = output + residual_skip
+    return output * mask
+
+
 class MLXSoVITSFlow:
     def __init__(self, manifest, weights):
         self.manifest = manifest
@@ -92,23 +110,6 @@ class MLXSoVITSFlow:
             output = output + self.weights[prefix + ".bias"]
         return output
 
-    def wn(self, x, mask, ge, prefix, layers):
-        hidden = x.shape[-1]
-        output = mx.zeros_like(x)
-        condition = self.conv(ge, prefix + ".cond_layer")
-        for index in range(layers):
-            incoming = self.conv(x, f"{prefix}.in_layers.{index}")
-            offset = index * 2 * hidden
-            combined = incoming + condition[:, :, offset:offset + 2 * hidden]
-            activation = mx.tanh(combined[:, :, :hidden]) * mx.sigmoid(combined[:, :, hidden:])
-            residual_skip = self.conv(activation, f"{prefix}.res_skip_layers.{index}")
-            if index < layers - 1:
-                x = (x + residual_skip[:, :, :hidden]) * mask
-                output = output + residual_skip[:, :, hidden:]
-            else:
-                output = output + residual_skip
-        return output * mask
-
     def reverse(self, flow_input, mask, ge, *, capture=False):
         """Reverse official alternating flips/couplings; external layout is NCT."""
         arrays = [value if isinstance(value, mx.array) else mx.array(value) for value in (flow_input, mask, ge)]
@@ -132,7 +133,7 @@ class MLXSoVITSFlow:
             x0, x1 = mx.split(x, 2, axis=-1)
             prefix = f"flow.flows.{index}"
             hidden = self.conv(x0, prefix + ".pre") * mask
-            hidden = self.wn(hidden, mask, ge, prefix + ".enc", self.layer_counts[prefix])
+            hidden = wavenet(self.conv, hidden, mask, ge, prefix + ".enc", self.layer_counts[prefix])
             mean = self.conv(hidden, prefix + ".post") * mask
             # Official mean_only=True makes exp(-logs) exactly one.
             x = mx.concatenate((x0, (x1 - mean) * mask), axis=-1)

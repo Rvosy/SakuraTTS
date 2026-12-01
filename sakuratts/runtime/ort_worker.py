@@ -1,7 +1,6 @@
 """Private persistent acoustic worker for a separately packaged ORT ABI."""
 
 import argparse
-from copy import deepcopy
 import os
 from pathlib import Path
 import sys
@@ -15,6 +14,7 @@ if __name__ == '__main__':
 if not __package__:
     from runpy import run_path
     run_path(str(Path(__file__).with_name("worker.py")))["load_package"](Path(__file__).resolve().parents[1])
+from sakuratts.runtime.cancellation import SynthesisCancelled
 from sakuratts.runtime.protocol import read_message, write_message
 from sakuratts.module.sovits import INPUT_NAMES, ORTSoVITS
 from sakuratts.module.reference_condition import sha256_file
@@ -38,21 +38,37 @@ def serve(model, ready, input_stream, output_stream):
                 if arrays:
                     raise ValueError("Close does not accept acoustic tensors")
                 break
-            if meta.get("command")!="decode":
+            started = time.perf_counter()
+            command = meta.get("command")
+            if command == "decode":
+                if set(arrays) != set(INPUT_NAMES[:-1]) or "noise_scale" not in meta or "speed" not in meta:
+                    raise ValueError("Decode requires the original five arrays and scalar noise_scale input")
+                capture = meta.get("capture", False)
+                result = model.decode(*(arrays[name] for name in INPUT_NAMES[:-1]),
+                    noise_scale=meta["noise_scale"], speed=meta["speed"], capture=capture)
+                waveform, stages = result if capture else (result, {})
+                output = dict(stages, waveform=waveform)
+            elif command == "encode_reference":
+                output = {"features": model.encode_reference(arrays["codes"], arrays["phones"], arrays["ge"])}
+            elif command == "decode_cfm":
+                cancel = Path(meta["cancel_path"]).exists if "cancel_path" in meta else None
+                try:
+                    waveform = model.decode_cfm(**arrays, sample_steps=meta["sample_steps"],
+                        cfg_rate=meta["cfg_rate"], seed=meta["seed"], cancel_requested=cancel)
+                except SynthesisCancelled as cancellation:
+                    write_message(output_stream, {"status": "cancelled", "stage": cancellation.stage})
+                    arrays.clear()
+                    model.release_request_state()
+                    continue
+                output = {"waveform": waveform}
+            else:
                 raise ValueError("Unknown acoustic command")
-            if set(arrays)!=set(INPUT_NAMES[:-1]) or "noise_scale" not in meta or "speed" not in meta:
-                raise ValueError("Decode requires the original five arrays and scalar noise_scale input")
-            started=time.perf_counter()
-            capture=meta.get("capture",False)
-            result=model.decode(*(arrays[name] for name in INPUT_NAMES[:-1]),
-                noise_scale=meta["noise_scale"],speed=meta["speed"],capture=capture)
-            waveform,stages=result if capture else (result,{})
-            transport=getattr(model,"last_transfer",None)
-            write_message(output_stream,{"status":"ok","compute_ms":(time.perf_counter()-started)*1000,
-                "acoustic_transport":deepcopy(transport)},dict(stages,waveform=waveform))
+            write_message(output_stream, {"status": "ok", "compute_ms": (time.perf_counter() - started) * 1000,
+                "acoustic_transport": getattr(model, "last_transfer", None)}, output)
             arrays.clear()
-            stages={}
-            waveform=result=None
+            output.clear()
+            stages = {}
+            waveform = result = None
             model.release_request_state()
     except EOFError:
         pass
@@ -92,22 +108,22 @@ def main():
                             acoustic_chunk_frames=args.acoustic_chunk_frames,
                             acoustic_session_policy=args.acoustic_session_policy)
         import onnxruntime
-        runtime=getattr(model,"runtime",None)
-        runtime=runtime if isinstance(runtime,dict) else {}
-        runtime.update(shared_cuda_process=False,private_acoustic_process=True)
-        ready={**deepcopy(runtime),"status":"ready","providers":model.providers,
+        runtime=getattr(model,"runtime",{})
+        ready={**runtime,"status":"ready","shared_cuda_process":False,"private_acoustic_process":True,
+            "providers":model.providers,
             "provider_options":model.provider_options,"python":sys.version,
             "worker_pid":os.getpid(),"executable":sys.executable,
-            "package_manifest_sha256":sha256_file(Path(args.package)/"manifest.json"),
             "diagnostic":args.diagnostic,"chunk_frames":runtime.get("chunk_frames",args.acoustic_chunk_frames),
-            "acoustic_dtype":model.encoder.manifest["dtype"],
+            "acoustic_dtype":(model.manifest if hasattr(model, "manifest") else model.encoder.manifest)["dtype"],
             "acoustic_arena_shrink":model.acoustic_arena_shrink,
             "acoustic_session_policy":args.acoustic_session_policy,
             "session_initialization":runtime.get("session_initialization","eager"),
             "onnxruntime":onnxruntime.__version__,"torch_imported":"torch" in sys.modules,
             "onnx_imported":"onnx" in sys.modules}
-        if isinstance(runtime.get("providers"),dict):
-            ready["session_provider_options"]=deepcopy(runtime["providers"])
+        if "package_manifest_sha256" not in ready:
+            ready["package_manifest_sha256"]=sha256_file(Path(args.package)/"manifest.json")
+        if "providers" in runtime:
+            ready["session_provider_options"]=runtime["providers"]
         status=serve(model,ready,sys.stdin.buffer,sys.stdout.buffer)
         model=None
     except BaseException:

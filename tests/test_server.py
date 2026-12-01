@@ -1,8 +1,10 @@
 """Exercise HTTP validation, single-flight admission, and GPU thread ownership."""
 
 import importlib.util
+from pathlib import Path
 import shutil
 import subprocess
+import tempfile
 import threading
 import unittest
 from unittest.mock import patch
@@ -49,7 +51,7 @@ class ServerTests(unittest.TestCase):
             def tts(self, *args, **kwargs):
                 raise AssertionError("Unsupported requests must not reach inference")
         cases = [dict(REQUEST, **update) for update in (
-            {"text_lang": "zh"}, {"prompt_lang": "ko"},
+            {"text_lang": "yue"}, {"prompt_lang": "ko"},
             {"speed_factor": 1.2, "streaming_mode": 1}, {"batch_size": 2},
             {"streaming_mode": 2}, {"streaming_mode": 3}, {"prompt_text": ""},
             {"super_sampling": True})]
@@ -110,6 +112,18 @@ class ServerTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "startup failed"):
                 start_server()
 
+    def test_startup_logs_the_configuration_read_by_the_managed_service(self):
+        from fastapi.testclient import TestClient
+        from sakuratts.server import create_app
+        with tempfile.TemporaryDirectory() as folder:
+            config = Path(folder) / "模型 配置.yaml"
+            config.write_text("sakuratts: {model: voice}", encoding="utf-8")
+            with self.assertLogs("sakuratts.server", level="INFO") as logs, \
+                    TestClient(create_app(tts_config=config, runtime_mode="managed")) as client:
+                self.assertTrue(client.get("/runtime").json()["model_configured"])
+                self.assertFalse(client.get("/health").json()["model_loaded"])
+            self.assertIn(f"配置  {config.resolve()}", [record.getMessage() for record in logs.records])
+
     @unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg is optional")
     def test_compressed_output_can_be_decoded_by_ffmpeg(self):
         from sakuratts.server import pack_audio
@@ -140,7 +154,7 @@ class ServerTests(unittest.TestCase):
                 assert request['speed_factor'] == 1
                 return Audio(pcm, rate, {"status": "completed", "request_ms": 1, "pcm_seconds": 2})
         with patch("sakuratts.server.Inference", FakeInference), TestClient(create_app()) as client:
-            for factor, method in ((1.0, "post"), (0.9, "post"), (1.2, "get")):
+            for factor, method in ((1.0, "post"), (0.9, "post"), (1.2, "get"), (2.5, "post")):
                 with self.subTest(factor=factor, method=method):
                     request = dict(REQUEST, speed_factor=factor)
                     response = (client.post('/tts', json=request) if method == 'post'
@@ -209,7 +223,7 @@ class ServerTests(unittest.TestCase):
                 self.assertEqual(client.get("/models").json(), [{"name": "試験"}])
                 self.assertEqual(client.get("/").status_code, 404)
                 for update in ({"text": " "}, {"ref_audio_path": ""}, {"seed": -2},
-                               {"text_lang": "zh"}, {"speed_factor": 0}, {"speed_factor": 2.1}, {"top_p": 0},
+                               {"text_lang": "yue"}, {"speed_factor": 0}, {"speed_factor": 101}, {"top_p": 0},
                                {"streaming_mode": 2}, {"batch_size": 2}, {"aux_ref_audio_paths": ["a.wav"]}):
                     self.assertEqual(client.post("/tts", json=dict(REQUEST, **update)).status_code, 400)
                 response = client.post("/tts", json=dict(REQUEST, text="limit"))
@@ -239,9 +253,12 @@ class ServerTests(unittest.TestCase):
         calls = []
         class FakeInference:
             def __init__(self, *a, **k): pass
-            def info(self): return {"name": "test"}
+            name = "test"
+            def info(self): return {"name": self.name}
             def close(self): pass
-            def set_weights(self, kind, path): calls.append((kind, path))
+            def set_weights(self, kind, path):
+                self.name = path
+                calls.append((kind, path))
             def set_reference_audio(self, path): calls.append(("reference", path))
             def tts(self, request, on_fragment=None, **kwargs):
                 calls.append(request)
@@ -255,9 +272,11 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(calls[-1]["seed"], -1)
             self.assertEqual(calls[-1]["text_split_method"], "cut5")
             for kind in ("gpt", "sovits"):
+                path = kind + "-weights"
                 self.assertEqual(client.get("/set_" + kind + "_weights",
-                    params={"weights_path": "weights"}).json(), {"message": "success"})
-                self.assertEqual(calls[-1], (kind, "weights"))
+                    params={"weights_path": path}).json(), {"message": "success"})
+                self.assertEqual(calls[-1], (kind, path))
+                self.assertEqual(client.get("/models").json(), [{"name": path}])
             self.assertEqual(client.get("/set_refer_audio", params={"refer_audio_path": "a.wav"}).status_code, 200)
             self.assertEqual(calls[-1], ("reference", "a.wav"))
             raw = client.post("/tts", json=dict(REQUEST, media_type="raw"))
@@ -302,11 +321,15 @@ class ServerTests(unittest.TestCase):
         from sakuratts.server import create_app
         class FakeInference:
             def __init__(self, *args, **kwargs): pass
-            def info(self): return {"name": "test"}
+            model = {"name": "test"}
+            def info(self): return self.model
             def close(self): pass
             def set_weights(self, kind, path):
                 if path == "unsupported":
                     raise NotImplementedError("Unsupported model version")
+                if path == "failed-restore":
+                    self.model = None
+                    raise RuntimeError("Failed to restore previous model")
                 raise ValueError("Cannot load " + path)
             def set_reference_audio(self, path): raise ValueError("Cannot load " + path)
         with patch("sakuratts.server.Inference", FakeInference), TestClient(create_app()) as client:
@@ -329,12 +352,21 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(response.status_code, 400)
             self.assertEqual(response.json(), {"message": "change sovits weight failed",
                 "Exception": "Unsupported model version", "error": "unsupported_feature"})
+            self.assertTrue(client.get("/health").json()["model_loaded"])
+            with self.assertLogs("sakuratts.server", level="ERROR"):
+                response = client.get("/set_sovits_weights", params={"weights_path": "failed-restore"})
+            self.assertEqual(response.status_code, 400)
+            self.assertFalse(client.get("/health").json()["model_loaded"])
 
     def test_empty_startup_has_no_backend_and_no_default_reference(self):
         from fastapi.testclient import TestClient
         from sakuratts.server import create_app
-        with patch("sakuratts.engine.Engine.load") as load, TestClient(create_app()) as client:
-            self.assertFalse(client.get("/health").json()["model_loaded"])
+        with self.assertLogs("sakuratts.server", level="INFO") as logs, \
+                patch("sakuratts.engine.Engine.load") as load, TestClient(create_app()) as client:
+            health = client.get("/health").json()
+            self.assertEqual(health["status"], "ready")
+            self.assertFalse(health["model_loaded"])
+            self.assertIn("尚未配置模型", "\n".join(logs.output))
             self.assertEqual(client.get("/models").json(), [])
             load.assert_not_called()
             self.assertEqual(client.post("/tts", json={"text": "a"}).status_code, 400)
@@ -342,6 +374,7 @@ class ServerTests(unittest.TestCase):
     def test_stream_emits_before_completion_and_disconnect_keeps_worker_owned(self):
         import asyncio
         import json
+        from sakuratts.runtime.cancellation import SynthesisCancelled
         from sakuratts.server import create_app
         first_sent, finish = threading.Event(), threading.Event()
         class FakeInference:
@@ -380,7 +413,8 @@ class ServerTests(unittest.TestCase):
                     self.assertTrue(app.state.busy)
                 finally:
                     finish.set()
-                await asyncio.gather(*app.state.jobs)
+                with self.assertRaises(SynthesisCancelled):
+                    await asyncio.gather(*app.state.jobs)
                 self.assertFalse(app.state.busy)
         with patch("sakuratts.server.Inference", FakeInference):
             asyncio.run(run())

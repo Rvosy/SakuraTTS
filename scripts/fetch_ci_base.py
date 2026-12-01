@@ -1,10 +1,30 @@
 """下载固定版本的运行环境输入，不依赖开发机路径。"""
 import argparse
 import hashlib
+import json
 from pathlib import Path
 import shutil
 import subprocess
 import tarfile
+
+
+def fetch_v5(directory):
+    archive = directory / 'v5-source.tar.gz'
+    subprocess.run(['curl', '--fail', '--location',
+                    'https://codeload.github.com/RVC-Boss/GPT-SoVITS/tar.gz/6d51ffce',
+                    '--output', str(archive)], check=True)
+    if hashlib.sha256(archive.read_bytes()).hexdigest() != 'b50b01cd0c1473b9a5deae3661abb4ab8eeb942d38f060e35a67990dc22fd6ba':
+        raise ValueError('GPT-SoVITS 6d51ffce source SHA256 mismatch')
+    with tarfile.open(archive) as source:
+        source.extractall(directory, filter='data')
+    archive.unlink()
+    inventory = Path(__file__).resolve().parents[1] / 'packaging/auxiliary-model-sources.json'
+    vocoder = next(row for row in json.loads(inventory.read_text())['resources'] if row['name'] == 'v5-vocoder')
+    output = directory / 'vocoder.pth'
+    subprocess.run(['curl', '--fail', '--location', vocoder['url'], '--output', str(output)], check=True)
+    with output.open('rb') as stream:
+        if hashlib.file_digest(stream, 'sha256').hexdigest() != vocoder['sha256']:
+            raise ValueError('V5 Vocoder SHA256 mismatch')
 
 
 def main():
@@ -13,6 +33,7 @@ def main():
     parser.add_argument('--directory', required=True, type=Path)
     args = parser.parse_args()
     args.directory.mkdir(parents=True, exist_ok=False)
+    fetch_v5(args.directory)
     names = (['windows-base.tar.gz.part1', 'windows-base.tar.gz.part2'] if args.target == 'windows-x64'
              else ['SakuraTTS-macOS-plugin-preview.tar.gz'])
     for name in names:

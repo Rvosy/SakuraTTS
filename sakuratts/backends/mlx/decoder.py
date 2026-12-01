@@ -124,6 +124,11 @@ class MLXSoVITSDecoder:
         x = self.conv(latent.transpose(0, 2, 1), "dec.conv_pre")
         x = x + self.conv(ge.transpose(0, 2, 1), "dec.cond")
         save("conditioned", x)
+        waveform = self.generate(x, save)
+        return (waveform, stages) if capture else waveform
+
+    def generate(self, x, save):
+        """Run the shared HiFi-GAN upsamplers from their input activations."""
         for index in range(self.upsamples):
             x = self.conv(leaky_relu(x, 0.1), f"dec.ups.{index}")
             save(f"upsampled_{index}", x)
@@ -139,4 +144,4 @@ class MLXSoVITSDecoder:
         x = self.conv(leaky_relu(x, 0.01), "dec.conv_post")
         waveform = mx.tanh(x).transpose(0, 2, 1)
         mx.eval(waveform)
-        return (waveform, stages) if capture else waveform
+        return waveform

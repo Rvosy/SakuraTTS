@@ -6,8 +6,10 @@ from email.parser import Parser
 import hashlib
 import importlib.util
 import json
+import os
 import re
 from pathlib import Path, PurePosixPath
+from runpy import run_path
 import shutil
 import stat
 import subprocess
@@ -27,7 +29,7 @@ BACKEND_EXTRAS = {("windows-x64", "cuda"): "nvidia",
                   ("windows-x64", "directml"): "directml",
                   ("windows-x64", "cpu"): "cpu",
                   ("macos-arm64", "mlx"): "mlx"}
-LANGUAGE_EXTRAS = {"ja": "japanese", "en": "english"}
+LANGUAGE_EXTRAS = {"ja": "japanese", "en": "english", "zh": "chinese"}
 SERVICE_EXTRAS = {"http": "server"}
 PREPARATION_THREADPOOLCTL = "threadpoolctl>=3.6.0"
 
@@ -38,7 +40,9 @@ def read_recipe(path):
     if (recipe["target"], recipe["backend"]) not in BACKEND_EXTRAS:
         raise ValueError("Portable assembly supports windows-x64 with backend cuda, directml or cpu, and macos-arm64 with mlx")
     if "ja" not in recipe["languages"] or set(recipe["languages"]) - LANGUAGE_EXTRAS.keys():
-        raise ValueError("Portable language components require ja, with optional en")
+        raise ValueError("Portable language components require ja, with optional en or zh")
+    if "zh" in recipe["languages"] and recipe["target"] != "windows-x64":
+        raise ValueError("The Chinese portable runtime is available for windows-x64")
     if set(recipe["services"]) - SERVICE_EXTRAS.keys():
         raise ValueError("Unknown service component; supported services: http")
     selected = {key: recipe[key] for key in ("target", "backend", "languages", "services")}
@@ -126,6 +130,11 @@ def distributions(site):
     return result
 
 
+def chinese_resources(source):
+    helper = Path(__file__).resolve().parents[1] / "sakuratts/prepare/chinese_resources.py"
+    return run_path(str(helper))["read_chinese_resources"](source, tree(source))
+
+
 def windows_wheel_compatible(directory, python_version):
     """Reject native libraries built for another interpreter or platform."""
     wheel = directory / "WHEEL"
@@ -202,20 +211,24 @@ class Plan:
         name, version = metadata["Name"], metadata["Version"]
         component = target + ":" + name
         self.components[component] = {"name": name, "version": version, "source": "local-installed-RECORD"}
+        site_input = Path(os.path.abspath(site))
+        site = site_input.resolve()
         with (directory / "RECORD").open(encoding="utf-8", newline="") as stream:
-            for relative, _, _ in csv.reader(stream):
-                if not relative or "\\" in relative or PurePosixPath(relative).is_absolute() or ":" in relative:
-                    raise ValueError("Unsafe RECORD entry: " + relative)
-                parts = PurePosixPath(relative).parts
-                if ".." in parts:
+            for entry, _, _ in csv.reader(stream):
+                path = Path(os.path.normpath(site_input / entry))
+                if path.is_relative_to(site_input):
+                    local = path.relative_to(site_input)
+                elif path.is_relative_to(site):
+                    local = path.relative_to(site)
+                else:
                     continue  # Environment Scripts/include are not library payloads.
-                if (relative.endswith((".pyc", ".pyo", ".pth")) or "__pycache__" in parts
-                        or parts[-1] in ("direct_url.json", "uv_cache.json", "uv_build.json")):
+                relative = local.as_posix()
+                if (relative.endswith((".pyc", ".pyo", ".pth")) or "__pycache__" in local.parts
+                        or local.name in ("direct_url.json", "uv_cache.json", "uv_build.json")):
                     continue
                 if include is not None and not include(relative):
                     continue
-                path = site.joinpath(*parts)
-                if site.resolve() not in path.resolve(strict=True).parents:
+                if site not in path.resolve(strict=True).parents:
                     raise ValueError("RECORD input escaped site-packages: " + relative)
                 self.add(path, target + "/" + relative, component)
 
@@ -329,6 +342,9 @@ def make_plan(args):
     if apple:
         plan.release["binary_audit"] = macos.audit(plan, recipe["minimum_macos"], "runtime/main/bin/python3")
     if args.preparation is not None:
+        chinese = args.preparation / "official/chinese/manifest.json"
+        if chinese.is_file() != ("zh" in recipe["languages"]):
+            raise ValueError("Chinese preparation resources must match the recipe languages")
         add_preparation(plan, args.preparation)
     for name, path in plan.workers.items():
         if path not in plan.files:
@@ -359,7 +375,10 @@ def add_preparation(plan, source):
     marker = json.loads((source / "preparation.json").read_text(encoding="utf-8"))
     if marker.get("format") != "sakuratts-preparation-v1":
         raise ValueError("Unsupported preparation component marker")
-    for field in ("python", "official_source", "language_model", "cnhubert"):
+    fields = ["python", "official_source", "language_model", "cnhubert"]
+    if marker.get("v5_vocoder"):
+        fields.append("v5_vocoder")
+    for field in fields:
         relative = marker[field]
         path = PurePosixPath(relative)
         if path.is_absolute() or ".." in path.parts or ":" in relative or "\\" in relative:
@@ -444,9 +463,11 @@ def assemble(args, plan):
             checksum = digest(path)
             inventory[name] = {"bytes": path.stat().st_size, "sha256": checksum,
                                "component": row.get("component", "product-or-generated")}
+    v5_vocoder = any(row["component"] == "preparation:v5-vocoder" for row in inventory.values())
     manifest = {"format": "sakuratts-portable-bundle-v1", "network_used": False,
                 "release": plan.release, "workers": plan.workers,
-                "synthesis_models_included": False, "personal_references_included": False,
+                "synthesis_models_included": v5_vocoder, "shared_v5_vocoder_included": v5_vocoder,
+                "voice_checkpoints_included": False, "personal_references_included": False,
                 "wheel_sha256": digest(args.wheel), "components": plan.components, "shared_files": plan.shared_files, "files": inventory,
                 "bytes": sum(row["bytes"] for row in inventory.values())}
     write(output / "bundle-manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")

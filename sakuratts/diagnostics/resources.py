@@ -45,7 +45,7 @@ def _check_runtime_packages(config_path, *, backend=None, profile=None,
     """Check resource paths and interpreter imports without allocating weights."""
     from sakuratts.module.sovits import read_manifest
 
-    from sakuratts.model import Model
+    from sakuratts.model import Model, acoustic_family, acoustic_variant
     from sakuratts.backends import require_backend
     from ..runtime.portable import model_config
     model = Model.load(config_path)
@@ -84,7 +84,9 @@ def _check_runtime_packages(config_path, *, backend=None, profile=None,
         checked_file(paths["gpt"], gpt["weights"]["file"])
     is_fp16 = manifests["sovits"].get("dtype") == "float16"
     precision_options = {"allow_experimental_fp16": True} if is_fp16 else {}
-    if backend in ("cpu", "cuda"):
+    if acoustic_family(manifests["sovits"]) == "cfm":
+        precision_options["acoustic_session_policy"] = options.get("acoustic_session_policy", "resident")
+    elif backend in ("cpu", "cuda"):
         precision_options.update(acoustic_chunk_frames=options.get("acoustic_chunk_frames"),
             acoustic_session_policy=options.get("acoustic_session_policy", "resident"))
         if backend == "cpu":
@@ -92,7 +94,7 @@ def _check_runtime_packages(config_path, *, backend=None, profile=None,
             frames, policy = resolve_cpu_acoustics(manifests["sovits"].get("format"),
                 precision_options["acoustic_chunk_frames"], precision_options["acoustic_session_policy"])
             precision_options.update(acoustic_chunk_frames=frames, acoustic_session_policy=policy)
-    acoustic, _ = read_manifest(paths["sovits"], **precision_options)
+    acoustic, _ = read_manifest(paths["sovits"], manifest=manifests["sovits"], **precision_options)
     if profile is not None:
         from types import SimpleNamespace
         validate_runtime_precision(backend, profile, SimpleNamespace(
@@ -105,7 +107,7 @@ def _check_runtime_packages(config_path, *, backend=None, profile=None,
     references = config.get("references", {})
     for path in references.values():
         reference = PreparedReference.load(root / path)
-        if reference.manifest["model_family"] != acoustic["config"]["model"]["version"]:
+        if reference.manifest["model_family"] != acoustic_variant(acoustic):
             raise ValueError("Reference family differs from the acoustic package")
     frontend_profile = frontend.get("japanese_g2p", {"implementation": "pyopenjtalk-plus"})
     probe = {}
@@ -138,7 +140,7 @@ def _check_runtime_packages(config_path, *, backend=None, profile=None,
             "acoustic_execution": {"format": acoustic["format"],
                 "chunk_frames": precision_options.get("acoustic_chunk_frames"),
                 "session_policy": precision_options.get("acoustic_session_policy", "resident")},
-            "model_family": acoustic["config"]["model"]["version"],
+            "model_family": acoustic_variant(acoustic),
             "packages": {name: str(path) for name, path in paths.items()}, "references": list(references),
             "japanese_g2p": frontend_profile, "worker": worker, "worker_files_checked": runtime_files,
             "frontend_worker": frontend_worker, "frontend_worker_files_checked": frontend_runtime_files,

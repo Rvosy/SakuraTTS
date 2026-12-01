@@ -8,11 +8,13 @@ import tomllib
 import zipfile
 
 import build_portable as builder
-from build_preparation import patch_i18n
+from build_preparation import MARKER, V5_VOCODER, add_official_code, patch_i18n
 
 
-def install_english_dependencies(bundle, site, source, project, recipe, release, manifest):
-    installed = builder.distributions(site)
+def install_language_dependencies(bundle, site, source, project, recipe, release, manifest):
+    # 中断后，磁盘上可能已经出现下一个 wheel 的 METADATA，基包清单仍是上次保存的版本。
+    installed = {name: package for name, package in builder.distributions(site).items()
+                 if (package[0] / 'METADATA').relative_to(bundle).as_posix() in manifest['files']}
     available = builder.distributions(source)
     selected = builder.dependency_names(dict(available, **installed),
         builder.main_requirements(project, recipe), release['python'], release['target'])
@@ -30,89 +32,119 @@ def install_english_dependencies(bundle, site, source, project, recipe, release,
         target = bundle / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(row['source'], target)
-        record(bundle, target, manifest['files'], row['component'])
+        manifest['files'][name] = {key: row[key] for key in ('bytes', 'sha256', 'component')}
     manifest['components'].update(plan.components)
 
 
-def install_english_resources(bundle, source, inventory, components):
-    prep = bundle / 'runtime/preparation'
-    manifest_path = prep / 'preparation-manifest.json'
-    manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
-    component = 'english-frontend-resources'
-    provenance = json.loads((source / 'source.json').read_text(encoding='utf-8'))
+def remove_obsolete(prep, files, component, keep):
+    for name in [name for name, row in files.items() if row['component'] == component and name not in keep]:
+        target = (prep / name).resolve()
+        if prep not in target.parents:
+            raise ValueError('Preparation inventory input escaped its root: ' + name)
+        target.unlink(missing_ok=True)
+        del files[name]
+
+
+def install_language_resources(prep, manifest, licenses, source, language):
+    component = language + '-frontend-resources'
+    if language == 'english':
+        provenance = json.loads((source / 'source.json').read_text(encoding='utf-8'))
+        resources = builder.tree(source)
+        notices = ('english.md', 'CMUdict-README.txt', 'GPT-SoVITS-LICENSE.txt', 'Apache-2.0.txt')
+    else:
+        provenance, resources = builder.chinese_resources(source)
+        notices = sorted(name for name in provenance['files'] if name.startswith('notices/'))
     manifest['components'][component] = provenance
-    components['preparation:' + component] = provenance
-    for path in builder.tree(source):
-        target = prep / 'official/english' / path.relative_to(source)
+    prefix = 'official/' + language + '/'
+    sources = {prefix + path.relative_to(source).as_posix(): path for path in resources}
+    remove_obsolete(prep, manifest['files'], component, sources)
+    for name, path in sources.items():
+        target = prep / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(path, target)
         record(prep, target, manifest['files'], component)
-        record(bundle, target, inventory, 'preparation:' + component)
-    licenses_path = prep / 'licenses.json'
-    licenses = json.loads(licenses_path.read_text(encoding='utf-8'))
-    licenses['components'][component] = {'notices': ['official/english/' + name for name in
-        ('english.md', 'CMUdict-README.txt', 'GPT-SoVITS-LICENSE.txt', 'Apache-2.0.txt')]}
-    licenses_path.write_text(json.dumps(licenses, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-    record(prep, licenses_path, manifest['files'], manifest['files']['licenses.json']['component'])
-    manifest['bytes'] = sum(row['bytes'] for row in manifest['files'].values())
-    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-    for path in (licenses_path, manifest_path):
-        record(bundle, path, inventory, 'preparation-inventory')
+    licenses['components'][component] = {'notices': [prefix + name for name in notices]}
 
 
-def upgrade_preparation_threadpoolctl(bundle, wheel, inventory, components):
-    """Replace the base bundle's pure Python controller, including its inventories."""
-    if builder.digest(wheel) != '43a0b8fd5a2928500110039e43a5eed8480b918967083ea48dc3ab9f13c4a7fb':
-        raise ValueError('Expected the pinned threadpoolctl 3.6.0 wheel (SHA256 mismatch)')
-    prep = bundle / 'runtime/preparation'
+def install_preparation_wheel(prep, manifest, licenses, wheel, name, version, expected_digest, site):
+    checksum = builder.digest(wheel)
+    if checksum != expected_digest:
+        raise ValueError(f'Expected the pinned {name} {version} wheel (SHA256 mismatch)')
+    owner = site + ':' + name
+    with zipfile.ZipFile(wheel) as archive:
+        entries = {site + '/' + item.filename: item for item in archive.infolist() if not item.is_dir()}
+        remove_obsolete(prep, manifest['files'], owner, entries)
+        for filename, item in entries.items():
+            target = prep / filename
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(archive.read(item))
+            record(prep, target, manifest['files'], owner)
+    component = {'name': name, 'version': version, 'source': 'wheel', 'wheel_sha256': checksum}
+    manifest['components'][owner] = component
+    licenses['components'][owner] = {**component, 'notices': sorted(
+        filename for filename in entries
+        if '.dist-info/' in filename and Path(filename).name.upper().startswith(('LICENSE', 'COPYING', 'METADATA')))}
+
+
+def install_v5(prep, manifest, licenses, source, vocoder):
+    plan = builder.Plan()
+    add_official_code(plan, source)
+    plan.add(vocoder, MARKER['v5_vocoder'], 'v5-vocoder')
+    for name, row in plan.files.items():
+        path = prep / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(row['source'], path)
+        record(prep, path, manifest['files'], row['component'])
+    marker_path = prep / 'preparation.json'
+    marker = json.loads(marker_path.read_text(encoding='utf-8'))
+    marker['v5_vocoder'] = MARKER['v5_vocoder']
+    builder.write(marker_path, json.dumps(marker, indent=2) + '\n')
+    record(prep, marker_path, manifest['files'], 'generated')
+    manifest['source_sha256'] = builder.digest(source / 'GPT_SoVITS/TTS_infer_pack/TTS.py')
+    manifest.update(shared_v5_vocoder_included=True, synthesis_models_included=True, voice_checkpoints_included=False)
+    licenses['components']['v5-vocoder'] = {'files': [V5_VOCODER],
+        'notices': ['auxiliary-model-sources.json', 'licenses/GPT-SoVITS-model-card.md']}
+
+
+def update_preparation(bundle, bundle_manifest, args, auxiliary_source):
+    prefix = 'runtime/preparation/'
+    prep = bundle / prefix
     manifest_path = prep / 'preparation-manifest.json'
     manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
     license_path = prep / 'licenses.json'
     licenses = json.loads(license_path.read_text(encoding='utf-8'))
-    with zipfile.ZipFile(wheel) as archive:
-        payload = {item.filename: archive.read(item) for item in archive.infolist() if not item.is_dir()}
-    old = next(name for name, row in manifest['components'].items() if row.get('name') == 'threadpoolctl')
-    site = old.rsplit(':', 1)[0]
-    # The old RECORD owns both the module and its versioned metadata.
-    for name in list(manifest['files']):
-        if manifest['files'][name]['component'] == old:
-            target = (prep / name).resolve()
-            if prep.resolve() not in target.parents:
-                raise ValueError('Preparation inventory input escaped its root: ' + name)
-            target.unlink()
-            del manifest['files'][name]
-            inventory.pop('runtime/preparation/' + name, None)
-    component = {'name': 'threadpoolctl', 'version': '3.6.0', 'source': 'wheel',
-                 'wheel_sha256': builder.digest(wheel)}
-    manifest['components'][old] = component
-    components['preparation:' + old] = component
-    for name, data in payload.items():
-        target = prep / site / name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(data)
-        record(prep, target, manifest['files'], old)
-        record(bundle, target, inventory, 'preparation:' + old)
-    licenses['components'][old] = {**component, 'notices': [site + '/threadpoolctl-3.6.0.dist-info/' + name
-                                                          for name in ('LICENSE', 'METADATA')]}
-    license_path.write_text(json.dumps(licenses, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-    record(prep, license_path, manifest['files'], manifest['files']['licenses.json']['component'])
-    manifest['bytes'] = sum(row['bytes'] for row in manifest['files'].values())
-    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-    for target in (license_path, manifest_path):
-        record(bundle, target, inventory, 'preparation-inventory')
+    controller = next(name for name, row in manifest['components'].items() if row.get('name') == 'threadpoolctl')
+    site = controller.rsplit(':', 1)[0]
+    install_preparation_wheel(prep, manifest, licenses, args.threadpoolctl_wheel, 'threadpoolctl', '3.6.0',
+                              '43a0b8fd5a2928500110039e43a5eed8480b918967083ea48dc3ab9f13c4a7fb', site)
+    install_preparation_wheel(prep, manifest, licenses, args.resampy_wheel, 'resampy', '0.4.3',
+                              'ad2ed64516b140a122d96704e32bc0f92b23f45419e8b8f478e5a05f83edcebd', site)
+    install_language_resources(prep, manifest, licenses, args.english_resources, 'english')
+    if args.chinese_resources:
+        install_language_resources(prep, manifest, licenses, args.chinese_resources, 'chinese')
 
-
-def update_preparation_i18n(bundle, inventory):
-    prep = bundle / 'runtime/preparation'
+    install_v5(prep, manifest, licenses, args.official_source, args.v5_vocoder)
+    bundle_manifest.update(shared_v5_vocoder_included=True, synthesis_models_included=True, voice_checkpoints_included=False)
+    files = manifest['files']
     path = patch_i18n(prep)
-    manifest_path = prep / 'preparation-manifest.json'
-    manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
-    component = manifest['files'][path.relative_to(prep).as_posix()]['component']
-    record(prep, path, manifest['files'], component)
-    record(bundle, path, inventory, 'preparation:' + component)
-    manifest['bytes'] = sum(row['bytes'] for row in manifest['files'].values())
-    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    record(prep, path, files, files[path.relative_to(prep).as_posix()]['component'])
+    auxiliary = prep / 'auxiliary-model-sources.json'
+    shutil.copy2(auxiliary_source, auxiliary)
+    record(prep, auxiliary, files, 'generated')
+    licenses['components']['public-analysis-resource']['license_status'] = 'GPT-SoVITS distribution declaration and original model cards are included; see licenses/sakuratts/portable-resources.md at the bundle root.'
+    builder.write(license_path, json.dumps(licenses, ensure_ascii=False, indent=2) + '\n')
+    record(prep, license_path, files, files['licenses.json']['component'])
+    manifest['bytes'] = sum(row['bytes'] for row in files.values())
+    builder.write(manifest_path, json.dumps(manifest, ensure_ascii=False, indent=2) + '\n')
+
+    inventory = bundle_manifest['files']
+    for name in [name for name in inventory if name.startswith(prefix)]:
+        del inventory[name]
+    for name, row in files.items():
+        inventory[prefix + name] = {**row, 'component': 'preparation:' + row['component']}
     record(bundle, manifest_path, inventory, 'preparation-inventory')
+    for name, component in manifest['components'].items():
+        bundle_manifest['components']['preparation:' + name] = component
 
 
 def install_product(bundle, site, wheel, inventory):
@@ -144,24 +176,38 @@ def record(bundle, path, inventory, component='product-or-generated'):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ('bundle', 'wheel', 'threadpoolctl-wheel', 'english-dependencies', 'english-resources', 'ffmpeg', 'ffmpeg-source', 'output'):
+    for name in ('bundle', 'wheel', 'threadpoolctl-wheel', 'resampy-wheel', 'english-resources', 'ffmpeg', 'ffmpeg-source', 'output'):
         parser.add_argument('--' + name, required=True, type=Path)
+    parser.add_argument('--language-dependencies', '--english-dependencies', required=True, type=Path)
+    parser.add_argument('--chinese-resources', type=Path)
+    parser.add_argument('--recipe', type=Path)
+    parser.add_argument('--allow-dirty', action='store_true', help='Build a local candidate from uncommitted source')
+    parser.add_argument('--official-source', required=True, type=Path)
+    parser.add_argument('--v5-vocoder', required=True, type=Path)
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     bundle = args.bundle.resolve()
-    manifest = json.loads((bundle / 'bundle-manifest.json').read_text())
+    manifest = json.loads((bundle / 'bundle-manifest.json').read_text(encoding='utf-8'))
     release = manifest['release']
     apple = release['target'] == 'macos-arm64'
-    recipe = builder.read_recipe(root / 'packaging/recipes' / ('macos-mlx-ja.toml' if apple else 'windows-x64.toml'))
-    project = tomllib.loads((root / 'pyproject.toml').read_text())['project']
-    if release['backends'] != recipe['backends'] or not release['preparation']:
+    recipe = builder.read_recipe(args.recipe or root / 'packaging/recipes' / ('macos-mlx-ja.toml' if apple else 'windows-x64.toml'))
+    project = tomllib.loads((root / 'pyproject.toml').read_text(encoding='utf-8'))['project']
+    if release['target'] != recipe['target'] or release['backends'] != recipe['backends'] or not release['preparation']:
         raise ValueError('运行环境基包与当前发行组合不匹配')
+    if ('zh' in recipe['languages']) != bool(args.chinese_resources):
+        raise ValueError('中日英配方需要 --chinese-resources 指向完整的离线中文资源')
+    if 'zh' in release['languages'] and 'zh' not in recipe['languages']:
+        raise ValueError('请使用日英基包构建日英版，以免包含中文资源')
+    if args.output.exists():
+        raise FileExistsError(args.output)
+    commit = subprocess.check_output(['git', '-C', str(root), 'rev-parse', 'HEAD'], text=True).strip()
+    dirty = bool(subprocess.check_output(['git', '-C', str(root), 'status', '--porcelain'], text=True).strip())
+    if dirty and not args.allow_dirty:
+        raise ValueError('CI 发行必须使用干净的源码提交')
     site = bundle / ('runtime/main/lib/python3.11/site-packages' if apple else 'runtime/main/Lib/site-packages')
-    install_english_dependencies(bundle, site, args.english_dependencies, project, recipe, release, manifest)
+    install_language_dependencies(bundle, site, args.language_dependencies, project, recipe, release, manifest)
     inventory = manifest['files']
-    install_english_resources(bundle, args.english_resources, inventory, manifest['components'])
-    upgrade_preparation_threadpoolctl(bundle, args.threadpoolctl_wheel, inventory, manifest['components'])
-    update_preparation_i18n(bundle, inventory)
+    update_preparation(bundle, manifest, args, root / 'packaging/auxiliary-model-sources.json')
     install_product(bundle, site, args.wheel, inventory)
     for name in builder.launch_files(recipe):
         target = bundle / ('README.md' if name == 'README-macos.md' else name)
@@ -193,38 +239,15 @@ def main():
             target.parent.mkdir(exist_ok=True)
             shutil.copy2(source, target)
             record(bundle, target, inventory, 'third-party-notices')
-    prep = bundle / 'runtime/preparation'
-    license_file = prep / 'licenses.json'
-    licenses = json.loads(license_file.read_text())
-    analysis = licenses['components']['public-analysis-resource']
-    analysis['license_status'] = 'GPT-SoVITS distribution declaration and original model cards are included; see licenses/sakuratts/portable-resources.md at the bundle root.'
-    license_file.write_text(json.dumps(licenses, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-    prep_manifest_file = prep / 'preparation-manifest.json'
-    prep_manifest = json.loads(prep_manifest_file.read_text())
-    auxiliary = prep / 'auxiliary-model-sources.json'
-    shutil.copy2(root / 'packaging/auxiliary-model-sources.json', auxiliary)
-    record(bundle, auxiliary, inventory, 'preparation-inventory')
-    for path in (license_file, auxiliary):
-        prep_manifest['files'][path.name].update(bytes=path.stat().st_size, sha256=builder.digest(path))
-    prep_manifest['bytes'] = sum(row['bytes'] for row in prep_manifest['files'].values())
-    prep_manifest_file.write_text(json.dumps(prep_manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-    for path in (license_file, prep_manifest_file):
-        record(bundle, path, inventory, 'preparation-inventory')
-    commit = subprocess.check_output(['git', '-C', str(root), 'rev-parse', 'HEAD'], text=True).strip()
-    dirty = subprocess.check_output(['git', '-C', str(root), 'status', '--porcelain'], text=True).strip()
-    if dirty:
-        raise ValueError('CI 发行必须使用干净的源码提交')
-    release.update(version=project['version'], source_commit=commit, source_dirty=False, languages=recipe['languages'])
+    release.update(version=project['version'], source_commit=commit, source_dirty=dirty, languages=recipe['languages'])
     marker = bundle / 'runtime/portable.json'
-    value = json.loads(marker.read_text())
+    value = json.loads(marker.read_text(encoding='utf-8'))
     value['release'] = release
     marker.write_text(json.dumps(value, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     record(bundle, marker, inventory)
     manifest.update(wheel_sha256=builder.digest(args.wheel), bytes=sum(row['bytes'] for row in inventory.values()))
     (bundle / 'bundle-manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    if args.output.exists():
-        raise FileExistsError(args.output)
     bundle.rename(args.output)
     print(args.output)
 

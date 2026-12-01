@@ -7,9 +7,10 @@ import time
 
 import numpy as np
 
-from ..module.reference_condition import PreparedReference
+from ..module.reference_condition import JointReferenceCache, PreparedReference
+from ..model import CFM_ONNX, acoustic_family, acoustic_variant, cfm_parameters, validate_cfm_manifest
 from .synthesis import prepare_text_request, generate_prepared_semantic, synthesize_acoustic
-from ..runtime.logging import set_stage
+from ..runtime.logging import log_text, set_stage
 
 logger = logging.getLogger("sakuratts.inference")
 
@@ -29,6 +30,7 @@ class InferenceRuntime:
         self.manifests = {key: json.loads((path / "manifest.json").read_text(encoding="utf-8"))
                           for key, path in self.packages.items()}
         self._validate_acoustic_package()
+        self.joint_reference_cache = JointReferenceCache() if self.acoustic_family == "cfm" else None
         self.references = {}
         for name, path in (self.config.get("references", {}) if load_references else {}).items():
             self.references[name] = PreparedReference.load(root / path)
@@ -39,9 +41,17 @@ class InferenceRuntime:
         self.gpt = self.sovits = None
         self.busy = False
 
-    def _validate_acoustic_package(self):
-        """Check precision selection before starting the frontend."""
-        acoustic_dtype = self.manifests["sovits"].get("dtype")
+    def _validate_acoustic_package(self, *, validate_manifest=None):
+        """Resolve acoustic capabilities from metadata before starting the frontend."""
+        acoustic = self.manifests["sovits"]
+        self.acoustic_family = acoustic_family(acoustic)
+        if self.acoustic_family == "cfm":
+            self.acoustic_chunk_frames = None
+        if validate_manifest is not None:
+            validate_manifest(acoustic)
+        elif self.acoustic_family == "cfm":
+            validate_cfm_manifest(acoustic, CFM_ONNX)
+        acoustic_dtype = acoustic.get("dtype")
         if acoustic_dtype not in ("float32", "float16"):
             raise ValueError("Expected FP32 or FP16 acoustic weights")
         self.acoustic_precision = "fp16" if acoustic_dtype == "float16" else "fp32"
@@ -70,7 +80,7 @@ class InferenceRuntime:
     def synthesize(self, text, *, reference=None, seed=1234, language="ja", split_method="cut0",
                    top_k=15, top_p=1., temperature=1., repetition_penalty=1.35, early_stop_num=2700,
                    cancel_requested=None, random_inputs=None, fragment_interval=0.3,
-                   on_fragment=None, collect_audio=True, split_bucket=False):
+                   on_fragment=None, collect_audio=True, split_bucket=False, sample_steps=None, cfg_rate=None):
         if self.busy:
             raise RuntimeError("This engine already has an active request")
         if not collect_audio and on_fragment is None:
@@ -94,6 +104,12 @@ class InferenceRuntime:
             if reference not in self.references:
                 raise ValueError(f"Unknown reference {reference!r}; available: {list(self.references)}")
             ref = self.references[reference]
+        params = {}
+        if self.acoustic_family == "cfm":
+            variant = acoustic_variant(self.manifests["sovits"])
+            params = cfm_parameters(variant, sample_steps, cfg_rate)
+            if ref.reference_phones is None:
+                raise ValueError("V5 synthesis requires the reference transcript and its phones")
         self.busy = True
         started = time.perf_counter()
         parts, fragments = [], []
@@ -102,7 +118,7 @@ class InferenceRuntime:
             logger.debug("推理参数 | seed=%d | %s | %s | top_k=%d | temperature=%g | repetition_penalty=%g",
                         seed, language, split_method, top_k, temperature, repetition_penalty)
             logger.debug("切分文本并提取文本特征 | 输入: %r", text)
-            logger.info("文本: %s", text, extra={"block": "text", "text": text})
+            log_text(logger, "文本", text)
             set_stage("文本处理")
             logger.info("提取文本Bert特征")
             request = prepare_text_request(text,language,self.frontend,split_method=split_method)
@@ -117,13 +133,12 @@ class InferenceRuntime:
             if bucketed:
                 execution_order.sort(key=lambda index: len(request.fragments[index].target["norm_text"]))
             rng = np.random.default_rng(seed)
+            count = len(request.fragments)
             for index in execution_order:
                 prepared = request.fragments[index]
-                logger.debug("分句 %d/%d | %d 个音素 | 前端处理后的文本: %r",
-                            index + 1, len(request.fragments), len(prepared.target["phones"]),
-                            prepared.target["norm_text"])
-                if len(request.fragments) > 1:
-                    logger.info("片段 [%d/%d]", index + 1, len(request.fragments))
+                label = f"分句 [{index + 1}/{count}]" if count > 1 else "分句"
+                log_text(logger, label, prepared.target["norm_text"])
+                logger.debug("分句 %d/%d | %d 个音素", index + 1, count, len(prepared.target["phones"]))
                 self._load_gpt()
                 if self.policy != "staged":
                     self._load_sovits()
@@ -142,7 +157,8 @@ class InferenceRuntime:
                 logger.debug("合成音频 | 分句 %d/%d | %d 个有效语义 Token", index + 1,
                             len(request.fragments), semantic.generation.semantic.shape[-1])
                 actual = synthesize_acoustic(semantic,sovits=self.sovits,cancel_requested=cancel_requested,
-                    fragment_interval=fragment_interval,
+                    fragment_interval=fragment_interval, **params,
+                    **({"joint_cache": self.joint_reference_cache} if params else {}),
                     acoustic_noise=None if random_inputs is None else random_inputs[index]["noise"])
                 logger.debug("分句音频完成 | %.3f s | 音频 %.2f s | 采样率 %d Hz",
                             actual.timings["acoustic_seconds"], actual.pcm.size / actual.sample_rate,
@@ -176,7 +192,8 @@ class InferenceRuntime:
                     "language":language,"split_method":split_method,"split_bucket":bucketed,
                     "top_k":top_k,"top_p":top_p,
                     "temperature":temperature,"repetition_penalty":repetition_penalty,
-                    "early_stop_num":early_stop_num,"noise_scale":0.5,"speed":1.,"fragment_interval":fragment_interval},
+                    "early_stop_num":early_stop_num,"speed":1.,"fragment_interval":fragment_interval,
+                    **({"noise_temperature":0.875, **params} if params else {"noise_scale":0.5})},
                 "policy":self.policy,"capacity":self.capacity, **self._execution_report(),
                 "request_ms":elapsed*1000,"frontend_ms":request.seconds*1000,
                 "sample_rate":rate,"audio_seconds":duration,"pcm_seconds":pcm_samples/rate,
@@ -184,6 +201,7 @@ class InferenceRuntime:
                 "timing_scope":"Original text through complete PCM, including missing model loads, transfers and sampling; file output separate",
                 "precision": f"GPT {self.gpt_precision.upper()}, acoustic {self.acoustic_precision.upper()}; FP16 paths are experimental; public logits and acoustic I/O remain FP32",
                 "gpt_precision":self.gpt_precision,"acoustic_precision":self.acoustic_precision,
+                "acoustic_family": self.acoustic_family,
                 "acoustic_arena_shrink":self.acoustic_arena_shrink,
                 "acoustic_chunk_frames":self.acoustic_chunk_frames,
                 "acoustic_session_policy":self.acoustic_session_policy,
@@ -191,6 +209,9 @@ class InferenceRuntime:
                 "frontend_profile":self.frontend_runtime.profile,
                 "random_inputs":"fresh" if random_inputs is None else "explicit replay of draws and acoustic noise",
                 "quality":{"human_listening":"not_run","asr":"not_run"}}
+            if params:
+                report.update(variant=variant, precision=f"GPT {self.gpt_precision.upper()}, "
+                    f"V5 condition encoder, DiT and vocoder {self.acoustic_precision.upper()}")
             return pcm,report
         except BaseException as error:
             cleanup = []

@@ -1,9 +1,4 @@
-"""Standalone ONNX Runtime decoder for prepared V2Pro and V2ProPlus voices.
-
-One session owns acoustic weights. Reference encoders and training modules are
-absent from the graph. Inputs and the complete waveform cross the device once
-per call; the encoder, flow and vocoder intermediates stay inside the session.
-"""
+"""ONNX Runtime assembly for VITS and V5 CFM acoustic packages."""
 
 from __future__ import annotations
 
@@ -13,6 +8,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+
+from sakuratts.model import CFM_ONNX, acoustic_family, acoustic_variant, validate_cfm_manifest
 
 
 FORMAT = "sakuratts-sovits-onnx-v1"
@@ -35,22 +32,36 @@ def _package_file(root, spec):
     return Path(root) / spec["file"]
 
 
-def read_manifest(package, *, diagnostic=False, allow_experimental_fp16=False,
+def read_manifest(package, *, manifest=None, diagnostic=False, allow_experimental_fp16=False,
                   acoustic_chunk_frames=None, acoustic_session_policy="resident"):
-    if acoustic_session_policy not in ("resident", "staged"):
-        raise ValueError("acoustic_session_policy must be resident or staged")
     package = Path(package).resolve()
-    manifest = json.loads((package / "manifest.json").read_text(encoding="utf-8"))
-    if manifest.get("format") == "sakuratts-sovits-chunked-v1":
-        from sakuratts.module.chunked_package import read_chunked_manifest
-        return read_chunked_manifest(package, diagnostic=diagnostic,
-            allow_experimental_fp16=allow_experimental_fp16, acoustic_chunk_frames=acoustic_chunk_frames)
+    if manifest is None:
+        manifest = json.loads((package / "manifest.json").read_text(encoding="utf-8"))
+    if acoustic_family(manifest) == "cfm":
+        validate_cfm_manifest(manifest, CFM_ONNX)
+        if manifest["dtype"] not in ("float32", "float16"):
+            raise ValueError("Expected a V5 Turbo or Dev FP32/FP16 acoustic package")
+        if diagnostic:
+            raise ValueError("V5 acoustic packages export inference graphs only")
+        if manifest["dtype"] == "float16" and not allow_experimental_fp16:
+            raise ValueError("FP16 acoustic packages require allow_experimental_fp16=True")
+        if acoustic_session_policy not in ("resident", "staged"):
+            raise ValueError("acoustic_session_policy must be resident or staged")
+        for role in ("decode_encp", "estimator", "vocoder"):
+            _package_file(package, manifest["graphs"][role]).stat()
+        return manifest, None
     if acoustic_chunk_frames is not None:
-        raise ValueError("acoustic_chunk_frames requires a chunked acoustic package")
+        from sakuratts.module.chunked_package import validate_chunked_package
+        validate_chunked_package(package, manifest, diagnostic=diagnostic,
+            allow_experimental_fp16=allow_experimental_fp16, acoustic_chunk_frames=acoustic_chunk_frames,
+            acoustic_session_policy=acoustic_session_policy)
+        return manifest, None
+    if manifest.get("format") == "sakuratts-sovits-chunked-v1":
+        raise ValueError("Chunk packages require an explicit nonnegative acoustic_chunk_frames")
     if acoustic_session_policy != "resident":
-        raise ValueError("acoustic_session_policy=staged requires a chunked acoustic package")
+        raise ValueError("Whole-graph acoustic packages require acoustic_session_policy=resident")
     if (manifest["format"] != FORMAT or manifest["dtype"] not in ("float32", "float16")
-            or manifest["config"]["model"]["version"] not in ("v2Pro", "v2ProPlus")):
+            or acoustic_variant(manifest) not in ("v2Pro", "v2ProPlus")):
         raise ValueError("Expected a V2Pro/V2ProPlus ONNX acoustic package")
     if manifest["dtype"] == "float16":
         if not allow_experimental_fp16:
@@ -111,22 +122,34 @@ class ORTSoVITS:
             raise ValueError("acoustic_arena_shrink must be a bool")
         if acoustic_arena_shrink and device != "cuda":
             raise ValueError("Acoustic arena shrinkage requires CUDA execution")
-        manifest, graph = read_manifest(package, diagnostic=diagnostic,
-            allow_experimental_fp16=allow_experimental_fp16, acoustic_chunk_frames=acoustic_chunk_frames,
-            acoustic_session_policy=acoustic_session_policy)
-        if graph is None:
+        package = Path(package).resolve()
+        manifest = None
+        chunked = False
+        if acoustic_chunk_frames is not None:
+            # Profiles created for VITS may carry a chunk size when opening a V5 package.
+            manifest_bytes = (package / "manifest.json").read_bytes()
+            manifest = json.loads(manifest_bytes)
+            chunked = acoustic_family(manifest) == "vits"
+        if chunked:
+            from sakuratts.module.chunked_package import validate_chunked_package
+            planner = validate_chunked_package(package, manifest, diagnostic=diagnostic,
+                allow_experimental_fp16=allow_experimental_fp16, acoustic_chunk_frames=acoustic_chunk_frames,
+                acoustic_session_policy=acoustic_session_policy)
             if device == "directml":
                 raise ValueError("Chunked acoustic execution requires CPU or CUDA")
             if device == "cuda" and not acoustic_arena_shrink:
                 raise ValueError("CUDA chunked acoustics require arena shrinkage")
+        else:
+            manifest, graph = read_manifest(package, manifest=manifest, diagnostic=diagnostic,
+                allow_experimental_fp16=allow_experimental_fp16, acoustic_session_policy=acoustic_session_policy)
         if device == "cuda":
             from sakuratts.backends.cuda.runtime import configure_cuda
             configure_cuda()
         import onnxruntime as ort
 
-        if graph is None:
+        if chunked:
             from sakuratts.module.chunked import ORTChunkedSoVITS
-            return ORTChunkedSoVITS.load_verified(package, manifest,
+            return ORTChunkedSoVITS.load_verified(package, manifest, planner, manifest_bytes,
                 chunk_frames=acoustic_chunk_frames, profile_prefix=profile_prefix,
                 acoustic_session_policy=acoustic_session_policy, device=device, device_id=device_id,
                 threads=intra_op_num_threads, enable_cpu_mem_arena=enable_cpu_mem_arena)
@@ -164,6 +187,10 @@ class ORTSoVITS:
             providers = [("DmlExecutionProvider", {"device_id": str(device_id)}), "CPUExecutionProvider"]
         else:
             providers = ["CPUExecutionProvider"]
+        if acoustic_family(manifest) == "cfm":
+            from sakuratts.module.cfm_ort import ORTCFM
+            return ORTCFM(package, manifest, options, providers, acoustic_session_policy,
+                          acoustic_arena_shrink=acoustic_arena_shrink, device_id=device_id)
         session = ort.InferenceSession(str(graph), sess_options=options, providers=providers,
             **({"enable_fallback": False} if device == "directml" else {}))
         try:
@@ -191,7 +218,7 @@ class ORTSoVITS:
 
 
     def validate_reference(self, reference):
-        if reference.manifest["model_family"] != self.encoder.manifest["config"]["model"]["version"]:
+        if reference.manifest["model_family"] != acoustic_variant(self.encoder.manifest):
             raise ValueError("Reference family differs from the acoustic model")
 
     def _inputs(self, codes, phones, ge, ge512, noise, noise_scale, speed):

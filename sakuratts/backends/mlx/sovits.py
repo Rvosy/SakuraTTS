@@ -5,6 +5,7 @@ Reference preparation and text processing are separate from acoustic execution.
 Graph order follows the pinned GPT-SoVITS decode (MIT; see bundled license).
 """
 
+from contextlib import contextmanager
 from pathlib import Path
 import time
 
@@ -38,13 +39,15 @@ def _prepare_reference_projections(source, ge):
 
 
 class MLXSoVITS:
-    def __init__(self, encoder, flow, decoder, device, encoder_device):
+    def __init__(self, encoder, flow, decoder, device, encoder_device, *, manifest=None, staged_package=None):
         self.encoder = encoder
         self.flow = flow
         self.decoder = decoder
         self.device = device
         self.encoder_device = encoder_device
-        self.sample_rate = encoder.manifest["config"]["sample_rate"]
+        self.manifest = encoder.manifest if manifest is None else manifest
+        self.sample_rate = self.manifest["config"]["sample_rate"]
+        self.staged_package = staged_package
         self._bound_reference = None
         self.reference_projection_seconds = 0.0
 
@@ -96,6 +99,30 @@ class MLXSoVITS:
         model.reference_projection_seconds = projection_seconds
         return model
 
+    @classmethod
+    def staged(cls, package, manifest):
+        return cls(None, None, None, mx.gpu, mx.cpu, manifest=manifest, staged_package=Path(package))
+
+    @contextmanager
+    def _stage(self, name):
+        if self.staged_package is None:
+            yield
+            return
+        try:
+            with SoVITSPackage.open(self.staged_package) as source:
+                if name == "latent":
+                    with mx.stream(self.encoder_device):
+                        self.encoder = MLXSoVITSEncoder.from_package(source)
+                    with mx.stream(self.device):
+                        self.flow = MLXSoVITSFlow.from_package(source)
+                else:
+                    with mx.stream(self.device):
+                        self.decoder = MLXSoVITSDecoder.from_package(source)
+            yield
+        finally:
+            self.encoder = self.flow = self.decoder = None
+            mx.clear_cache()
+
     def close(self):
         """Drop model arrays and clear released Metal allocations."""
         self.encoder = self.flow = self.decoder = None
@@ -115,19 +142,23 @@ class MLXSoVITS:
         if self._bound_reference is not None:
             self._bound_reference.validate_conditions(ge, ge512)
             ge, ge512 = self._bound_reference.ge, self._bound_reference.ge512
-        with mx.stream(self.encoder_device):
-            encoded = self.encoder.encode(codes, phones, ge512, speed=speed, capture=capture)
-        if capture:
-            (mean, log_scale, mask), stages = encoded
-        else:
-            mean, log_scale, mask = encoded
-        with mx.stream(self.device):
-            noise = noise if isinstance(noise, mx.array) else mx.array(noise)
-            if noise.dtype != mx.float32 or noise.shape != mean.shape:
-                raise ValueError("Explicit FP32 noise must have the exact acoustic latent shape")
-            latent = mean + noise * mx.exp(log_scale) * noise_scale
-            flowed = self.flow.reverse(latent, mask, ge)
-            decoder_input = flowed * mask
+        with self._stage("latent"):
+            with mx.stream(self.encoder_device):
+                encoded = self.encoder.encode(codes, phones, ge512, speed=speed, capture=capture)
+            if capture:
+                (mean, log_scale, mask), stages = encoded
+            else:
+                mean, log_scale, mask = encoded
+            with mx.stream(self.device):
+                noise = noise if isinstance(noise, mx.array) else mx.array(noise)
+                if noise.dtype != mx.float32 or noise.shape != mean.shape:
+                    raise ValueError("Explicit FP32 noise must have the exact acoustic latent shape")
+                latent = mean + noise * mx.exp(log_scale) * noise_scale
+                flowed = self.flow.reverse(latent, mask, ge)
+                decoder_input = flowed * mask
+                if self.staged_package is not None:
+                    mx.eval(decoder_input)
+        with self._stage("vocoder"), mx.stream(self.device):
             waveform = self.decoder.decode(decoder_input, ge)
             mx.eval(waveform)
         if capture:

@@ -29,12 +29,8 @@ class NVIDIAEngine(InferenceRuntime):
         self.gpt_prefill_query_chunk_size = gpt_prefill_query_chunk_size
         if not isinstance(acoustic_arena_shrink, bool):
             raise ValueError("acoustic_arena_shrink must be a bool")
-        if acoustic_chunk_frames is not None and (type(acoustic_chunk_frames) is not int or acoustic_chunk_frames<0):
-            raise ValueError("acoustic_chunk_frames must be a nonnegative integer or None")
         if acoustic_session_policy not in ("resident", "staged"):
             raise ValueError("acoustic_session_policy must be resident or staged")
-        if acoustic_session_policy == "staged" and acoustic_chunk_frames is None:
-            raise ValueError("staged acoustic_session_policy requires acoustic_chunk_frames")
         if gpt_attention not in ("baseline", "split-kv"):
             raise ValueError("GPT attention must be baseline or split-kv")
         if (not isinstance(gpt_attention_chunk_size, (int, np.integer))
@@ -49,6 +45,16 @@ class NVIDIAEngine(InferenceRuntime):
         self.policy, self.use_graph, self.capacity = policy, use_graph, capacity
         self._prepare_model(config, load_references=load_references)
 
+    def _validate_acoustic_package(self):
+        super()._validate_acoustic_package()
+        if self.acoustic_family == "cfm":
+            return
+        frames = self.acoustic_chunk_frames
+        if frames is not None and (type(frames) is not int or frames < 0):
+            raise ValueError("acoustic_chunk_frames must be a nonnegative integer or None")
+        if self.acoustic_session_policy == "staged" and frames is None:
+            raise ValueError("staged acoustic_session_policy requires acoustic_chunk_frames")
+
     def _load_gpt(self):
         if self.gpt is None:
             from sakuratts.backends.cuda.gpt import CUDAGPT
@@ -59,10 +65,11 @@ class NVIDIAEngine(InferenceRuntime):
 
     def _load_sovits(self):
         if self.sovits is None:
-            if self.config.get("acoustic_python"):
+            python = self.config.get("acoustic_python")
+            if python:
                 from sakuratts.runtime.ort_process import ORTProcessSoVITS
                 self.sovits = ORTProcessSoVITS(self.packages["sovits"],
-                    self.config_path.parent / self.config["acoustic_python"],
+                    self.config_path.parent / python,
                     allow_experimental_fp16=self.allow_experimental_acoustic_fp16,
                     acoustic_arena_shrink=self.acoustic_arena_shrink,
                     acoustic_chunk_frames=self.acoustic_chunk_frames,

@@ -7,6 +7,37 @@ from pathlib import Path
 
 FORMAT = "sakuratts-model-v1"
 LEGACY_FORMAT = "sakuratts-windows-config-v1"
+V5_VARIANTS = ("v5turbo", "v5dev")
+CFM_ONNX = "sakuratts-cfm-onnx-v1"
+CFM_MLX = "sakuratts-cfm-mlx-v1"
+
+
+def acoustic_family(manifest):
+    if manifest.get("family") == "cfm" or manifest.get("format") in (CFM_ONNX, CFM_MLX):
+        return "cfm"
+    return "vits"
+
+
+def acoustic_variant(manifest):
+    return manifest.get("variant") or manifest.get("config", {}).get("model", {}).get("version")
+
+
+def validate_cfm_manifest(manifest, expected_format):
+    if (manifest.get("format") != expected_format or manifest.get("family", "cfm") != "cfm"
+            or acoustic_variant(manifest) not in V5_VARIANTS):
+        raise ValueError(f"Expected a V5 Turbo or Dev {expected_format} acoustic package")
+
+
+def cfm_parameters(variant, sample_steps=None, cfg_rate=None):
+    """Resolve omitted request parameters against the active acoustic weights."""
+    import math
+    steps = (4 if variant == "v5turbo" else 32) if sample_steps is None else sample_steps
+    cfg = (1.30 if variant == "v5dev" else 0.) if cfg_rate is None else cfg_rate
+    if type(steps) is not int or steps < 1:
+        raise ValueError("sample_steps must be a positive integer")
+    if isinstance(cfg, bool) or not math.isfinite(cfg) or cfg < 0:
+        raise ValueError("cfg_rate must be finite and nonnegative")
+    return {"sample_steps": steps, "cfg_rate": cfg}
 
 
 @dataclass(frozen=True)

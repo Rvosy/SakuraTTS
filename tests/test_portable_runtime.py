@@ -2,6 +2,7 @@
 
 import json
 import importlib.util
+from contextlib import nullcontext
 import os
 from pathlib import Path
 import shutil
@@ -70,6 +71,52 @@ class PortableRuntimeTests(unittest.TestCase):
                         self.assertEqual(os.environ["TEMP"], external_temp)
                         self.assertEqual(os.environ["TMP"], external_tmp)
 
+    @unittest.skipUnless(importlib.util.find_spec("yaml"), "Install the server extra for YAML configurations")
+    def test_cuda_path_preflight_uses_the_selected_service_configuration(self):
+        from scripts.portable import launcher
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve() / "樱花 空格"
+            (root / "runtime").mkdir(parents=True)
+            (root / "runtime/portable.json").write_text(json.dumps({"release": {
+                "backend": "cpu", "backends": ["cpu", "directml", "cuda"]}}))
+            local = root / "configs/tts_infer.yaml"
+            original = root / "GPT_SoVITS/configs/tts_infer.yaml"
+            for path in (local, original):
+                path.parent.mkdir(parents=True)
+            original.write_text("custom: {device: cuda}", encoding="utf-8")
+            explicit = "我的 配置.yaml"
+            (root / explicit).write_text("sakuratts: {backend: cuda}\ncustom: {device: cpu}", encoding="utf-8")
+            with patch.object(launcher, "ROOT", root), patch.object(launcher.os, "chdir"), \
+                    patch.object(sys, "executable", str(root / "runtime/main/python.exe")), \
+                    patch.dict(os.environ, {}, clear=True):
+                with patch.object(sys, "argv", ["launcher.py", "serve"]), self.assertRaisesRegex(RuntimeError, "ASCII"):
+                    launcher.configure()
+                local.write_text("sakuratts: {backend: directml}\ncustom: {device: cuda}", encoding="utf-8")
+                for args, cuda in ((["serve", "-p", "9881"], False),
+                                   (["serve", "-c", explicit], True),
+                                   (["serve", "--tts-config", explicit], True),
+                                   (["serve", "--tts-config=" + explicit], True),
+                                   (["serve", "--backend=cuda"], True),
+                                   (["serve", "-c", explicit, "--backend", "cpu"], False),
+                                   (["check-runtime", "--backend=cuda"], True)):
+                    with self.subTest(args=args), patch.object(sys, "argv", ["launcher.py", *args]), \
+                            (self.assertRaisesRegex(RuntimeError, "ASCII") if cuda else nullcontext()):
+                        launcher.configure()
+                local.write_text("custom: {device: cuda}", encoding="utf-8")
+                with patch.object(sys, "argv", ["launcher.py", "serve"]), self.assertRaisesRegex(RuntimeError, "ASCII"):
+                    launcher.configure()
+                with patch.dict(sys.modules, {"yaml": None}):
+                    for args in (["serve", "prepared-model"], ["serve", "--backend=cpu"], ["check-runtime"]):
+                        with self.subTest(args=args), patch.object(sys, "argv", ["launcher.py", *args]):
+                            launcher.configure()
+                    local.unlink()
+                    original.unlink()
+                    with patch.object(sys, "argv", ["launcher.py", "serve"]):
+                        launcher.configure()
+                        (root / "runtime/portable.json").write_text(json.dumps({"release": {"backend": "cuda"}}))
+                        with self.assertRaisesRegex(RuntimeError, "ASCII"):
+                            launcher.configure()
+
     def test_unified_cpu_bundle_configures_cuda_libraries_and_external_cache(self):
         path = Path(__file__).resolve().parents[1] / "scripts/portable/launcher.py"
         spec = importlib.util.spec_from_file_location("unified_launcher", path)
@@ -127,6 +174,18 @@ class PortableRuntimeTests(unittest.TestCase):
             self.assertEqual(result["gpt_checkpoint"], "models/chosen.ckpt")
             self.assertEqual(result["sovits_checkpoint"], "D:/Models/chosen.pth")
             self.assertEqual(result["cnhubert"], "D:/Models/custom-hubert")
+
+    def test_v5_vocoder_marker_and_explicit_override(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        preparation, marker = self.preparation_bundle(root)
+        self.enterContext(patch.dict(os.environ, SAKURATTS_BUNDLE_ROOT=str(root)))
+        self.assertNotIn("v5_vocoder", preparation_settings({}))
+        relative = "official/vocoder.pth"
+        (preparation / "preparation.json").write_text(json.dumps(dict(marker, v5_vocoder=relative)))
+        self.assertNotIn("v5_vocoder", preparation_settings({}))
+        (preparation / relative).touch()
+        self.assertEqual(preparation_settings({})["v5_vocoder"], str(preparation / relative))
+        self.assertEqual(preparation_settings({"v5_vocoder": "mine.pth"})["v5_vocoder"], "mine.pth")
 
     def test_plugin_cache_stays_outside_replaced_bundle(self):
         with tempfile.TemporaryDirectory() as temporary:

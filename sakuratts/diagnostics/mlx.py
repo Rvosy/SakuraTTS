@@ -5,8 +5,8 @@ import json
 from sakuratts.diagnostics.resources import checked_file, check_worker_imports
 from sakuratts.runtime.portable import model_config
 from sakuratts.module.reference_condition import PreparedReference
-from sakuratts.model import Model
-from ..backends.mlx.sovits_package import SoVITSPackage
+from sakuratts.model import CFM_MLX, Model
+from ..backends.mlx.sovits_package import SoVITSPackage, validate_manifest
 
 
 def check_packages(config_path):
@@ -21,8 +21,14 @@ def check_packages(config_path):
             or gpt.get("architecture") != "gpt-sovits-ar-postnorm-relu"):
         raise ValueError("Expected an FP32 GPT package")
     checked_file(paths["gpt"], gpt["weights"]["file"])
-    with SoVITSPackage.open(paths["sovits"]) as package:
-        acoustic = package.manifest
+    acoustic = manifests["sovits"]
+    if acoustic["format"] == CFM_MLX:
+        validate_manifest(acoustic)
+        for role in ("decode_encp", "estimator", "vocoder"):
+            checked_file(paths["sovits"], acoustic["components"][role])
+    else:
+        with SoVITSPackage.open(paths["sovits"]) as package:
+            acoustic = package.manifest
     family = acoustic["config"]["model"]["version"]
     if (frontend.get("format") != "sakuratts-japanese-frontend-resources-v1"
             or not {"symbols-v2.json", "user.dict", "lid.176.bin"}.issubset(frontend["files"])):

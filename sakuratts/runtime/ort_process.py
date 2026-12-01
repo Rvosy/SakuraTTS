@@ -1,14 +1,19 @@
 """Use a private, persistent ORT process when its Python ABI differs."""
 
+from contextlib import suppress
 import math
 import os
 from pathlib import Path
 import subprocess
+import tempfile
+import threading
 import time
 from types import SimpleNamespace
 
 import numpy as np
 
+from sakuratts.runtime.cancellation import SynthesisCancelled, check_cancelled
+from sakuratts.module.cfm import noise_seed
 from sakuratts.runtime.protocol import read_message, write_message
 from sakuratts.module.sovits import ORTSoVITS, read_manifest
 
@@ -25,6 +30,7 @@ class ORTProcessSoVITS:
                                  allow_experimental_fp16=allow_experimental_fp16,
                                  acoustic_chunk_frames=acoustic_chunk_frames,
                                  acoustic_session_policy=acoustic_session_policy)
+        self.manifest=manifest
         self.encoder=SimpleNamespace(manifest=manifest)
         self.sample_rate=manifest["config"]["sample_rate"]
         self.last_transfer=None
@@ -105,10 +111,88 @@ class ORTProcessSoVITS:
             feeds.clear()
             arrays.clear()
 
+    def _cfm_exchange(self, metadata, arrays, cancel_requested):
+        if cancel_requested is None:
+            write_message(self.process.stdin, metadata, arrays)
+            return read_message(self.process.stdout)
+        # The worker reads this flag at each compute boundary. Only the final
+        # waveform crosses the pipe, regardless of the number of Euler steps.
+        with tempfile.TemporaryDirectory() as directory:
+            flag = Path(directory) / "cancel"
+            write_message(self.process.stdin, dict(metadata, cancel_path=str(flag)), arrays)
+            done = threading.Event()
+            reply = error = None
+
+            def read_reply(stream):
+                nonlocal reply, error
+                try:
+                    reply = read_message(stream)
+                except BaseException as exc:
+                    error = exc
+                finally:
+                    done.set()
+
+            threading.Thread(target=read_reply, args=(self.process.stdout,), daemon=True).start()
+            cancelled = False
+            try:
+                while not done.wait(0.05):
+                    if not cancelled and cancel_requested():
+                        flag.touch()
+                        cancelled = True
+            except BaseException:
+                with suppress(OSError):
+                    flag.touch()
+                raise
+            if error is not None:
+                raise error
+            return reply
+
+    def _cfm_request(self, metadata, arrays, *, cancel_requested=None):
+        if self.process is None:
+            raise RuntimeError("Acoustic model is unloaded")
+        self.last_transfer = None
+        started = time.perf_counter()
+        awaiting_reply = False
+        try:
+            check_cancelled(cancel_requested, "before_acoustic")
+            awaiting_reply = True
+            reply, output = self._cfm_exchange(metadata, arrays, cancel_requested)
+            awaiting_reply = False
+            if reply["status"] == "cancelled":
+                raise SynthesisCancelled(reply["stage"])
+            if reply["status"] != "ok":
+                raise RuntimeError(reply["error"])
+            check_cancelled(cancel_requested, "after_acoustic")
+            self.last_transfer = {"roundtrip_ms": (time.perf_counter() - started) * 1000,
+                                  "worker_compute_ms": reply["compute_ms"],
+                                  "upload_bytes": sum(a.nbytes for a in arrays.values()),
+                                  "download_bytes": sum(a.nbytes for a in output.values())}
+            return output
+        except BaseException as error:
+            if isinstance(error, SynthesisCancelled) and not awaiting_reply:
+                raise
+            try:
+                self.close(terminate=awaiting_reply)
+            except BaseException as cleanup_error:
+                raise error from cleanup_error
+            raise
+
+    def encode_reference(self, codes, phones, ge):
+        output = self._cfm_request({"command": "encode_reference"},
+                                   {"codes": codes, "phones": phones, "ge": ge})
+        return output["features"]
+
+    def synthesize(self, codes, phones, reference, *, rng, sample_steps, cfg_rate, cancel_requested=None):
+        metadata = {"command": "decode_cfm", "seed": noise_seed(rng),
+                    "sample_steps": sample_steps, "cfg_rate": cfg_rate}
+        arrays = {"codes": codes, "phones": phones, "ge": reference.ge,
+                  "fea_ref": reference.fea_ref, "mel_ref": reference.mel_ref}
+        return self._cfm_request(metadata, arrays, cancel_requested=cancel_requested)["waveform"]
+
     def release_request_state(self):
         self.last_transfer=None
 
-    def close(self):
+    def close(self, *, terminate=False):
         process,self.process=getattr(self,"process",None),None
         self.release_request_state()
         if process is None:
@@ -116,9 +200,12 @@ class ORTProcessSoVITS:
         try:
             if process.poll() is None:
                 try:
-                    write_message(process.stdin,{"command":"close"})
+                    if terminate:
+                        process.terminate()
+                    else:
+                        write_message(process.stdin,{"command":"close"})
                     exit_code=process.wait(timeout=30)
-                    if exit_code!=0:
+                    if not terminate and exit_code!=0:
                         raise RuntimeError(f"Acoustic worker exited with code {exit_code} during graceful close")
                 except (OSError,ValueError,subprocess.TimeoutExpired):
                     if process.poll() is None:
