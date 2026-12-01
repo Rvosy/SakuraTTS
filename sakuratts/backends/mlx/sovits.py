@@ -123,12 +123,6 @@ class MLXSoVITS:
             self.encoder = self.flow = self.decoder = None
             mx.clear_cache()
 
-    def verify_stages(self):
-        if self.staged_package is not None:
-            for name in ("latent", "vocoder"):
-                with self._stage(name):
-                    pass
-
     def close(self):
         """Drop model arrays and clear released Metal allocations."""
         self.encoder = self.flow = self.decoder = None

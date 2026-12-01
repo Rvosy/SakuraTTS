@@ -2,7 +2,6 @@
 
 import json
 from pathlib import Path
-import sys
 import time
 import wave
 
@@ -48,8 +47,7 @@ class NVIDIAEngine(InferenceRuntime):
 
     def _validate_acoustic_package(self):
         super()._validate_acoustic_package()
-        if self.manifests["sovits"].get("family") == "cfm":
-            self.acoustic_chunk_frames = None
+        if self.acoustic_family == "cfm":
             return
         frames = self.acoustic_chunk_frames
         if frames is not None and (type(frames) is not int or frames < 0):
@@ -68,8 +66,6 @@ class NVIDIAEngine(InferenceRuntime):
     def _load_sovits(self):
         if self.sovits is None:
             python = self.config.get("acoustic_python")
-            if python is None and self.manifests["sovits"].get("family") == "cfm":
-                python = sys.executable
             if python:
                 from sakuratts.runtime.ort_process import ORTProcessSoVITS
                 self.sovits = ORTProcessSoVITS(self.packages["sovits"],

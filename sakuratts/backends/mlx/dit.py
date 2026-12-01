@@ -68,7 +68,7 @@ class MLXDiT:
         """Cache static text and conditional projections for one request window."""
         current_features = None
         text = None
-        projections = {}
+        projections = []
         freqs = 1 / self.weights["rotary_embed.inv_freq"]
 
         def estimate(x, prompt, features, time):
@@ -79,10 +79,14 @@ class MLXDiT:
                 projections.clear()
             channels = x.shape[1]
             weight = self.weights["input_embed.proj.weight"]
-            if id(prompt) not in projections:
+            for cached_prompt, projected in projections:
+                if prompt is cached_prompt:
+                    break
+            else:
                 cond = mx.concatenate((prompt.transpose(0, 2, 1), text), axis=-1)
-                projections[id(prompt)] = mx.addmm(self.weights["input_embed.proj.bias"], cond, weight[:, channels:].T)
-            x = (x.transpose(0, 2, 1) @ weight[:, :channels].T) + projections[id(prompt)]
+                projected = mx.addmm(self.weights["input_embed.proj.bias"], cond, weight[:, channels:].T)
+                projections.append((prompt, projected))
+            x = (x.transpose(0, 2, 1) @ weight[:, :channels].T) + projected
             position = x
             for i in (0, 2):
                 position = nn.mish(self.conv(position, f"input_embed.conv_pos_embed.conv1d.{i}",

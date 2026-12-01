@@ -40,6 +40,7 @@ def engine(policy):
     model.manifests = {"frontend": {}}
     model.use_graph, model.capacity = True, 2048
     model.gpt_precision = "fp32"
+    model.acoustic_family = "vits"
     model.acoustic_precision = "fp32"
     model.acoustic_arena_shrink = False
     model.acoustic_chunk_frames = None

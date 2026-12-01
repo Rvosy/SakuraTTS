@@ -1,11 +1,12 @@
 """Use a private, persistent ORT process when its Python ABI differs."""
 
-from concurrent.futures import ThreadPoolExecutor, wait
+from contextlib import suppress
 import math
 import os
 from pathlib import Path
 import subprocess
 import tempfile
+import threading
 import time
 from types import SimpleNamespace
 
@@ -116,26 +117,47 @@ class ORTProcessSoVITS:
             return read_message(self.process.stdout)
         # The worker reads this flag at each compute boundary. Only the final
         # waveform crosses the pipe, regardless of the number of Euler steps.
-        with tempfile.TemporaryDirectory() as directory, ThreadPoolExecutor(1) as reader:
+        with tempfile.TemporaryDirectory() as directory:
             flag = Path(directory) / "cancel"
             write_message(self.process.stdin, dict(metadata, cancel_path=str(flag)), arrays)
-            reply = reader.submit(read_message, self.process.stdout)
+            done = threading.Event()
+            reply = error = None
+
+            def read_reply(stream):
+                nonlocal reply, error
+                try:
+                    reply = read_message(stream)
+                except BaseException as exc:
+                    error = exc
+                finally:
+                    done.set()
+
+            threading.Thread(target=read_reply, args=(self.process.stdout,), daemon=True).start()
             cancelled = False
-            while not reply.done():
-                if not cancelled and cancel_requested():
+            try:
+                while not done.wait(0.05):
+                    if not cancelled and cancel_requested():
+                        flag.touch()
+                        cancelled = True
+            except BaseException:
+                with suppress(OSError):
                     flag.touch()
-                    cancelled = True
-                wait((reply,), timeout=0.05)
-            return reply.result()
+                raise
+            if error is not None:
+                raise error
+            return reply
 
     def _cfm_request(self, metadata, arrays, *, cancel_requested=None):
         if self.process is None:
             raise RuntimeError("Acoustic model is unloaded")
         self.last_transfer = None
-        check_cancelled(cancel_requested, "before_acoustic")
         started = time.perf_counter()
+        awaiting_reply = False
         try:
+            check_cancelled(cancel_requested, "before_acoustic")
+            awaiting_reply = True
             reply, output = self._cfm_exchange(metadata, arrays, cancel_requested)
+            awaiting_reply = False
             if reply["status"] == "cancelled":
                 raise SynthesisCancelled(reply["stage"])
             if reply["status"] != "ok":
@@ -146,17 +168,14 @@ class ORTProcessSoVITS:
                                   "upload_bytes": sum(a.nbytes for a in arrays.values()),
                                   "download_bytes": sum(a.nbytes for a in output.values())}
             return output
-        except SynthesisCancelled:
-            raise
         except BaseException as error:
+            if isinstance(error, SynthesisCancelled) and not awaiting_reply:
+                raise
             try:
-                self.close()
+                self.close(terminate=awaiting_reply)
             except BaseException as cleanup_error:
                 raise error from cleanup_error
             raise
-
-    def verify_stages(self):
-        self._cfm_request({"command": "verify_stages"}, {})
 
     def encode_reference(self, codes, phones, ge):
         output = self._cfm_request({"command": "encode_reference"},
@@ -173,7 +192,7 @@ class ORTProcessSoVITS:
     def release_request_state(self):
         self.last_transfer=None
 
-    def close(self):
+    def close(self, *, terminate=False):
         process,self.process=getattr(self,"process",None),None
         self.release_request_state()
         if process is None:
@@ -181,9 +200,12 @@ class ORTProcessSoVITS:
         try:
             if process.poll() is None:
                 try:
-                    write_message(process.stdin,{"command":"close"})
+                    if terminate:
+                        process.terminate()
+                    else:
+                        write_message(process.stdin,{"command":"close"})
                     exit_code=process.wait(timeout=30)
-                    if exit_code!=0:
+                    if not terminate and exit_code!=0:
                         raise RuntimeError(f"Acoustic worker exited with code {exit_code} during graceful close")
                 except (OSError,ValueError,subprocess.TimeoutExpired):
                     if process.poll() is None:

@@ -152,6 +152,24 @@ class NativeV5Tests(unittest.TestCase):
                      [-0.46707332, 0.61193341, 0.49477690, -0.09641614]]]
         np.testing.assert_allclose(actual, expected, atol=2e-5, rtol=2e-5)
 
+    def test_sampler_distinguishes_temporary_prompts_for_one_window(self):
+        import mlx.core as mx
+        dit = self.model._load("estimator")
+        sample = dit.sampler()
+        x = mx.zeros((1, 2, 4))
+        features = mx.zeros((1, 4, 4))
+        time = mx.array([0.375])
+        prompt = mx.zeros_like(x)
+        first_prompt = weakref.ref(prompt)
+        first = np.array(sample(x, prompt, features, time))
+        del prompt
+        second = np.array(sample(x, mx.ones_like(x), features, time))
+        expected = np.array(dit.sampler()(x, mx.ones_like(x), features, time))
+        self.assertFalse(np.allclose(first, expected))
+        np.testing.assert_array_equal(second, expected)
+        # The address of the first projection's key stays occupied for this window.
+        self.assertIsNotNone(first_prompt())
+
     def test_vits_stages_release_latent_weights_before_vocoder(self):
         import mlx.core as mx
         from sakuratts.backends.mlx import sovits
@@ -176,7 +194,6 @@ class NativeV5Tests(unittest.TestCase):
             wave = model.decode(self.codes, self.phones, self.ge, self.ge, mx.zeros_like(hidden))
             np.testing.assert_array_equal(np.array(wave), np.full((1, 1, 4), 2.))
             self.assertIsNone(model.decoder)
-            model.verify_stages()
 
     def test_native_windowed_synthesis_releases_each_stage(self):
         from sakuratts.backends.mlx.cfm import MLXCFM
@@ -210,6 +227,3 @@ class NativeV5Tests(unittest.TestCase):
         np.testing.assert_array_equal(actual, synth(resident))
         with self.assertRaises(SynthesisCancelled):
             synth(self.model, lambda: True)
-        with patch.object(self.model, "_load", side_effect=observe):
-            self.model.verify_stages()
-        self.assertEqual(stages[3:], stages[:3])

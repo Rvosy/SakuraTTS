@@ -1,12 +1,14 @@
 """V5 metadata, LoRA merge and graph precision at the conversion boundary."""
 
 import json
+import pickle
 from pathlib import Path
 import sys
 import tempfile
 from types import ModuleType, SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
+import zipfile
 
 import numpy as np
 
@@ -116,6 +118,15 @@ class V5CheckpointTests(unittest.TestCase):
         loaded = self.load(checkpoint, self.root)
         self.assertEqual(loaded.model_config["version"], "v5dev")
         torch.testing.assert_close(loaded.model.cfm.weight, weight)
+
+    def test_root_pickle_identifies_v5_without_the_upstream_classifier(self):
+        from sakuratts.prepare.v5_resources import checkpoint_family
+        checkpoint = self.root / "voice.pth"
+        with zipfile.ZipFile(checkpoint, "w") as archive:
+            archive.writestr("data.pkl", pickle.dumps({"config": self.config}))
+        self.process.get_sovits_version_from_path_fast = Mock()
+        self.assertEqual(checkpoint_family(checkpoint, self.root), ("v5dev", False))
+        self.process.get_sovits_version_from_path_fast.assert_not_called()
 
     def test_legacy_preparation_explains_how_to_supply_v5_source(self):
         (self.root / "GPT_SoVITS/module/models_v5.py").unlink()

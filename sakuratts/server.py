@@ -97,6 +97,10 @@ class SpeechRequest(BaseModel):
         for field in ("temperature", "repetition_penalty"):
             if request[field] <= 0:
                 raise ValueError(field + " must be finite and positive")
+        if request["sample_steps"] is not None and request["sample_steps"] < 1:
+            raise ValueError("sample_steps must be a positive integer")
+        if request["cfg_rate"] is not None and request["cfg_rate"] < 0:
+            raise ValueError("cfg_rate must be finite and nonnegative")
         if request["fragment_interval"] < 0:
             raise ValueError("fragment_interval must be nonnegative")
         if (request["speed_factor"] != 1 or request["media_type"] in ("ogg", "aac")) and not shutil.which("ffmpeg"):

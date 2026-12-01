@@ -48,9 +48,9 @@ class ORTCFM:
         session = None
         try:
             session = ort.InferenceSession(str(graph), sess_options=self.options,
-                                           providers=self.requested_providers, enable_fallback=False)
-            session.disable_fallback()  # ORT 1.19 does not expose the constructor switch.
-            if session.get_providers()[0] != self.providers[0]:
+                providers=self.requested_providers,
+                **({"enable_fallback": False} if self.providers[0] == "DmlExecutionProvider" else {}))
+            if session.get_providers()[:1] != [self.providers[0]]:
                 raise RuntimeError(f"{role} could not initialize {self.providers[0]}")
             # FP16 packages have FP16 public graph tensors through all three stages.
             if self.dtype == np.float16:
@@ -78,12 +78,6 @@ class ORTCFM:
             raise
         finally:
             del self.sessions[role]
-
-    def verify_stages(self):
-        if self.acoustic_session_policy == "staged":
-            for role in ("decode_encp", "estimator", "vocoder"):
-                with self._stage(role):
-                    pass
 
     def _run(self, role, feeds):
         return self.sessions[role].run(None, feeds, self.run_options)[0]

@@ -8,7 +8,7 @@ import time
 import numpy as np
 
 from ..module.reference_condition import JointReferenceCache, PreparedReference
-from ..model import CFM_MLX, CFM_ONNX, V5_VARIANTS, cfm_parameters
+from ..model import CFM_ONNX, acoustic_family, acoustic_variant, cfm_parameters, validate_cfm_manifest
 from .synthesis import prepare_text_request, generate_prepared_semantic, synthesize_acoustic
 from ..runtime.logging import log_text, set_stage
 
@@ -29,13 +29,8 @@ class InferenceRuntime:
                          for key in ("gpt", "sovits", "frontend")}
         self.manifests = {key: json.loads((path / "manifest.json").read_text(encoding="utf-8"))
                           for key, path in self.packages.items()}
-        acoustic = self.manifests["sovits"]
-        if acoustic.get("family") == "cfm" or acoustic.get("format") in (CFM_MLX, CFM_ONNX):
-            expected = CFM_MLX if self.name == "mlx" else CFM_ONNX
-            if acoustic.get("format") != expected or acoustic.get("family") != "cfm" or acoustic.get("variant") not in V5_VARIANTS:
-                raise ValueError(f"V5 on {self.name} requires a {expected} package for Turbo or Dev")
         self._validate_acoustic_package()
-        self.joint_reference_cache = JointReferenceCache() if acoustic.get("family") == "cfm" else None
+        self.joint_reference_cache = JointReferenceCache() if self.acoustic_family == "cfm" else None
         self.references = {}
         for name, path in (self.config.get("references", {}) if load_references else {}).items():
             self.references[name] = PreparedReference.load(root / path)
@@ -46,9 +41,17 @@ class InferenceRuntime:
         self.gpt = self.sovits = None
         self.busy = False
 
-    def _validate_acoustic_package(self):
-        """Check precision selection before starting the frontend."""
-        acoustic_dtype = self.manifests["sovits"].get("dtype")
+    def _validate_acoustic_package(self, *, validate_manifest=None):
+        """Resolve acoustic capabilities from metadata before starting the frontend."""
+        acoustic = self.manifests["sovits"]
+        self.acoustic_family = acoustic_family(acoustic)
+        if self.acoustic_family == "cfm":
+            self.acoustic_chunk_frames = None
+        if validate_manifest is not None:
+            validate_manifest(acoustic)
+        elif self.acoustic_family == "cfm":
+            validate_cfm_manifest(acoustic, CFM_ONNX)
+        acoustic_dtype = acoustic.get("dtype")
         if acoustic_dtype not in ("float32", "float16"):
             raise ValueError("Expected FP32 or FP16 acoustic weights")
         self.acoustic_precision = "fp16" if acoustic_dtype == "float16" else "fp32"
@@ -69,20 +72,6 @@ class InferenceRuntime:
         if self.sovits is not None:
             self.sovits.close()
             self.sovits = None
-
-    def verify_switch(self):
-        """Exercise lazy loaders before committing a new model pair."""
-        if self.policy == "staged":
-            self._load_gpt()
-            self.gpt.close()
-            self.gpt = None
-            self._load_sovits()
-        if self.acoustic_session_policy == "staged":
-            verify = getattr(self.sovits, "verify_stages", None)
-            if verify:
-                verify()
-        if self.policy == "staged":
-            self.unload()
 
     def close(self):
         self.unload()
@@ -115,11 +104,12 @@ class InferenceRuntime:
             if reference not in self.references:
                 raise ValueError(f"Unknown reference {reference!r}; available: {list(self.references)}")
             ref = self.references[reference]
-        acoustic = self.manifests.get("sovits", {})
-        variant = acoustic.get("variant")
-        params = cfm_parameters(variant, sample_steps, cfg_rate) if variant in V5_VARIANTS else {}
-        if variant in V5_VARIANTS and ref.reference_phones is None:
-            raise ValueError("V5 synthesis requires the reference transcript and its phones")
+        params = {}
+        if self.acoustic_family == "cfm":
+            variant = acoustic_variant(self.manifests["sovits"])
+            params = cfm_parameters(variant, sample_steps, cfg_rate)
+            if ref.reference_phones is None:
+                raise ValueError("V5 synthesis requires the reference transcript and its phones")
         self.busy = True
         started = time.perf_counter()
         parts, fragments = [], []
@@ -211,7 +201,7 @@ class InferenceRuntime:
                 "timing_scope":"Original text through complete PCM, including missing model loads, transfers and sampling; file output separate",
                 "precision": f"GPT {self.gpt_precision.upper()}, acoustic {self.acoustic_precision.upper()}; FP16 paths are experimental; public logits and acoustic I/O remain FP32",
                 "gpt_precision":self.gpt_precision,"acoustic_precision":self.acoustic_precision,
-                "acoustic_family": acoustic.get("family", "vits"),
+                "acoustic_family": self.acoustic_family,
                 "acoustic_arena_shrink":self.acoustic_arena_shrink,
                 "acoustic_chunk_frames":self.acoustic_chunk_frames,
                 "acoustic_session_policy":self.acoustic_session_policy,

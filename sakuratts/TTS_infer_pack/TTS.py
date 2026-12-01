@@ -2,7 +2,7 @@
 
 import os
 from pathlib import Path
-from ..model import CFM_MLX, CFM_ONNX, Model
+from ..model import CFM_MLX, CFM_ONNX, Model, acoustic_family, acoustic_variant
 from ..engine import Engine
 from .config import read_inference_configuration
 
@@ -53,7 +53,7 @@ class Inference:
             self.close()
             raise
 
-    def _activate(self, model, *, cached_conversion=False, switching=False):
+    def _activate(self, model, *, cached_conversion=False):
         from .reference import ReferenceCache
         worker_fields = ("acoustic_python", "frontend_python")
         workers = {name: os.path.abspath(self.settings[name]) for name in worker_fields
@@ -89,8 +89,6 @@ class Inference:
             if previous is not None:
                 previous._runtime.unload()
             candidate._runtime.load()
-            if switching:
-                candidate._runtime.verify_switch()
         except BaseException as error:
             try:
                 candidate.close()
@@ -156,10 +154,10 @@ class Inference:
             digest = sha256_file(path)
             active = self.engine._runtime.manifests[kind] if self.engine else {}
             matches = active.get("source", {}).get("checkpoint_sha256") == digest
-            if matches and active.get("family") == "cfm" and self.settings.get("official_source"):
+            if matches and acoustic_family(active) == "cfm" and self.settings.get("official_source"):
                 from ..prepare.v5_resources import conversion_resources
                 source = active["source"]
-                resources = conversion_resources(path, self.settings, active["variant"], "base_checkpoint_sha256" in source)
+                resources = conversion_resources(path, self.settings, acoustic_variant(active), "base_checkpoint_sha256" in source)
                 fields = {"v5_vocoder": "vocoder_sha256", "v5_base": "base_checkpoint_sha256"}
                 matches = all(sha256_file(file) == source.get(fields[key]) for key, file in resources.items())
             if matches:
@@ -206,7 +204,7 @@ class Inference:
         else:
             self.settings.pop(kind + "_checkpoint", None)
         try:
-            self._activate(candidate, switching=True)
+            self._activate(candidate)
         except BaseException:
             if previous is not None:
                 self.settings[kind + "_checkpoint"] = previous
@@ -264,8 +262,8 @@ class Inference:
         info = self.engine.model.info()
         info["backend"] = self.engine._runtime.name
         acoustic = self.engine._runtime.manifests["sovits"]
-        if acoustic.get("family") == "cfm":
-            info.update(acoustic_family="cfm", variant=acoustic["variant"], sample_rate=acoustic["config"]["sample_rate"])
+        if acoustic_family(acoustic) == "cfm":
+            info.update(acoustic_family="cfm", variant=acoustic_variant(acoustic), sample_rate=acoustic["config"]["sample_rate"])
         info.pop("references", None)
         info.pop("default_reference", None)
         return info

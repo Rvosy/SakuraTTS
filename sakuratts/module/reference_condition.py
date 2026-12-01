@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from dataclasses import dataclass, replace
 import hashlib
 import json
@@ -100,7 +101,7 @@ class JointReferenceCache:
 
     def __init__(self):
         self.directory = None
-        self.last_key = self.features = None
+        self.features = OrderedDict()
 
     def bind(self, reference, acoustic):
         identity = reference.manifest["identity"]
@@ -109,7 +110,9 @@ class JointReferenceCache:
         # directory also identifies the backend and the converted package.
         key = (identity["audio_sha256"], reference.prompt_semantic.tobytes(),
                reference.ge.tobytes(), phones.tobytes())
-        if key != self.last_key:
+        if key in self.features:
+            self.features.move_to_end(key)
+        else:
             path = None
             if self.directory is not None:
                 digest = hashlib.sha256()
@@ -135,8 +138,10 @@ class JointReferenceCache:
                     except OSError as error:
                         logging.getLogger(__name__).debug("参考条件保存在内存，磁盘缓存写入失败 | %s", error)
             features.setflags(write=False)
-            self.last_key, self.features = key, features
-        return replace(reference, fea_ref=self.features)
+            self.features[key] = features
+            if len(self.features) > 8:
+                self.features.popitem(last=False)
+        return replace(reference, fea_ref=self.features[key])
 
 
 @dataclass(frozen=True)

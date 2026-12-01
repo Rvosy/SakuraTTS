@@ -55,9 +55,6 @@ class ORTEngine(InferenceRuntime):
 
     def _validate_acoustic_package(self):
         super()._validate_acoustic_package()
-        if self.manifests["sovits"].get("family") == "cfm":
-            self.acoustic_chunk_frames = None
-            return
         frames = self.acoustic_chunk_frames
         if frames is not None and (self.name != "cpu" or frames != "auto" and (type(frames) is not int or frames < 0)):
             raise ValueError("CPU acoustic_chunk_frames must be a nonnegative integer, auto or None")

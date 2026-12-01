@@ -34,7 +34,7 @@ CPU 模式不加载 GPU 执行器。DirectML 把 GPT Transformer 与声学模型
 
 Turbo 与 Dev 共用上表中的档位。CPU 和 MLX 的声学精度为 FP32。CUDA 的 `fp16`、`low-memory`、`minimum-memory` 与 DirectML 的 `fp16` 使用 FP16 条件编码、DiT 估计器和 Vocoder。
 
-`policy` 管理 GPT 和声学模型的驻留。`acoustic_session_policy=staged` 在 V5 中依次加载条件编码器、DiT、Vocoder。DiT 在同一片段的所有窗口与 Euler 步间持续驻留。CPU 和 MLX 的极限档、CUDA 的两个省显存档使用该声学错峰策略。CUDA 在私有 ORT 进程内完成一个片段的分窗、CFG 和解码。
+`policy` 管理 GPT 和声学模型的驻留。`acoustic_session_policy=staged` 在 V5 中依次加载条件编码器、DiT、Vocoder。DiT 在同一片段的所有窗口与 Euler 步间持续驻留。CPU 和 MLX 的极限档、CUDA 的两个省显存档使用该声学错峰策略。CUDA 默认在当前进程完成一个片段的分窗、CFG 和解码。配置 `acoustic_python` 时，这些计算在指定的私有 ORT 声学进程内完成。
 
 `acoustic_chunk_frames` 仅作用于 VITS。V5 先对齐参考特征与 mel，从末尾保留至多 500 帧。每个目标窗取 `min(640, 1000 - 参考帧数)` 帧，后续窗沿用原参考的前缀，最后至多 32 帧接入上一窗生成的尾部。Turbo 的默认值为 4 步、CFG 0，Dev 为 32 步、CFG 1.30。两者的噪声温度均为 0.875。
 

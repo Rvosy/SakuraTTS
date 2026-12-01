@@ -65,6 +65,30 @@ class V5InferenceTests(unittest.TestCase):
                 result = cfm_parameters(variant, request["sample_steps"], request["cfg_rate"])
                 self.assertEqual((result["sample_steps"], result["cfg_rate"]), expected)
 
+    def test_invalid_cfg_rate_is_rejected_by_the_python_api(self):
+        for cfg in (-1, False, True, float("inf"), float("nan")):
+            with self.subTest(cfg=cfg), self.assertRaisesRegex(ValueError, "cfg_rate must be finite and nonnegative"):
+                cfm_parameters("v5dev", cfg_rate=cfg)
+
+    def test_invalid_http_parameters_are_rejected_before_managed_wake(self):
+        from fastapi.testclient import TestClient
+        from sakuratts.server import create_app
+        from test_managed_server import process_double
+        from test_server import REQUEST
+
+        worker = process_double()
+        with (
+            patch("sakuratts.runtime.inference_process.ProcessInference", worker),
+            TestClient(create_app("model", runtime_mode="managed")) as client,
+        ):
+            for field, value, message in (("sample_steps", 0, "sample_steps must be a positive integer"),
+                                          ("cfg_rate", -1, "cfg_rate must be finite and nonnegative")):
+                fields = dict(REQUEST, **{field: value})
+                for response in (client.get("/tts", params=fields), client.post("/tts", json=fields)):
+                    self.assertEqual(response.status_code, 400)
+                    self.assertIn(message, response.json()["message"])
+            self.assertEqual(worker.wake_calls, 0)
+
     def test_four_backends_use_existing_profiles(self):
         for backend, profiles in available_profiles().items():
             for profile in profiles:
@@ -113,9 +137,13 @@ class V5InferenceTests(unittest.TestCase):
                 second = cache.resolve(audio, "B", "en")
                 self.assertIs(first.ge, second.ge)
                 self.assertIs(first.mel_ref, second.mel_ref)
-                for ref in (first, second, first):
+                for ref in (first, second):
                     bound = runtime.joint_reference_cache.bind(ref, acoustic)
                     self.assertEqual(bound.fea_ref[0, 0, 0], ref.reference_phones.sum())
+                with patch.object(np, "load", wraps=np.load) as disk_read:
+                    rebound = runtime.joint_reference_cache.bind(first, acoustic)
+                    self.assertEqual(rebound.fea_ref[0, 0, 0], first.reference_phones.sum())
+                    disk_read.assert_not_called()
                 self.assertEqual(acoustic.encode_reference.call_count, 2)
                 runtime.joint_reference_cache = JointReferenceCache()
                 cold = ReferenceCache(engine, settings)
@@ -141,6 +169,8 @@ class V5InferenceTests(unittest.TestCase):
                 root = Path(directory)
                 config, _, _ = fixture(root)
                 metadata = manifest(variant)
+                if variant == "v5dev":
+                    del metadata["family"], metadata["variant"]
                 (root / "sovits/manifest.json").write_text(json.dumps(metadata))
                 audio = root / "ref.wav"
                 audio.write_bytes(b"audio")
@@ -169,6 +199,24 @@ class V5InferenceTests(unittest.TestCase):
                     model.encode_reference.assert_called_once()
                     self.assertEqual(gpt.close.call_count, 2)
                     self.assertEqual(model.close.call_count, 2)
+
+    def test_staged_weight_switch_defers_gpt_and_acoustic_loads(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        config, _, _ = fixture(root)
+        package = root / "turbo"
+        package.mkdir()
+        (package / "manifest.json").write_text(json.dumps(manifest("v5turbo")))
+        with (
+            patch("sakuratts.TTS_infer_pack.frontend.load_frontend"),
+            patch("sakuratts.backends.cpu.onnx_gpt.ONNXCPUGPT.load") as gpt,
+            patch("sakuratts.module.sovits.ORTSoVITS.load") as acoustic,
+        ):
+            inference = Inference(config, backend="cpu", profile="minimum-memory", _allow_staged=True)
+            self.addCleanup(inference.close)
+            inference.set_weights("sovits", package)
+            self.assertEqual(inference.info()["variant"], "v5turbo")
+            gpt.assert_not_called()
+            acoustic.assert_not_called()
 
     def test_failed_cross_family_switch_keeps_old_reference_and_runtime(self):
         with tempfile.TemporaryDirectory() as directory:

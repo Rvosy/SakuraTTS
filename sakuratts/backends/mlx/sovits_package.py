@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
+from sakuratts.model import CFM_MLX, acoustic_family, acoustic_variant, validate_cfm_manifest
 from sakuratts.module.reference_condition import sha256_file as sha256
 from sakuratts.module.weight_storage import read_fp32
 
@@ -14,12 +15,10 @@ from sakuratts.module.weight_storage import read_fp32
 def validate_manifest(manifest):
     if manifest.get("dtype") != "float32":
         raise ValueError("MLX acoustic execution requires FP32; FP16 is not implemented")
-    if manifest.get("family") == "cfm":
-        if (manifest.get("format") != "sakuratts-cfm-mlx-v1"
-                or manifest.get("variant") not in ("v5dev", "v5turbo")):
-            raise ValueError("MLX requires a native V5 CFM package")
+    if acoustic_family(manifest) == "cfm":
+        validate_cfm_manifest(manifest, CFM_MLX)
         return
-    if manifest.get("config", {}).get("model", {}).get("version") not in ("v2Pro", "v2ProPlus"):
+    if acoustic_variant(manifest) not in ("v2Pro", "v2ProPlus"):
         raise ValueError("MLX acoustic execution supports V2Pro and V2ProPlus")
     if manifest.get("format") != "sakuratts-sovits-decode-fp32-v1":
         raise ValueError("MLX requires a native sakuratts-sovits-decode-fp32-v1 package, not ONNX")

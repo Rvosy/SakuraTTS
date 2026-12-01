@@ -7,7 +7,7 @@ import json
 import logging
 from pathlib import Path
 
-from ..model import V5_VARIANTS
+from ..model import acoustic_family
 from ..module.reference_condition import PreparedReference, sha256_file
 from ..text.profiles import language_profile
 
@@ -35,7 +35,7 @@ class ReferenceCache:
                          for kind in ("gpt", "sovits")}
         self.identity["official_commit"] = runtime.manifests["gpt"]["source"]["official_commit"]
         acoustic = runtime.manifests["sovits"]
-        self.cfm = acoustic.get("variant") in V5_VARIANTS
+        self.cfm = acoustic_family(acoustic) == "cfm"
         if self.cfm:
             if "base_checkpoint_sha256" in acoustic["source"]:
                 self.identity["base_checkpoint_sha256"] = acoustic["source"]["base_checkpoint_sha256"]

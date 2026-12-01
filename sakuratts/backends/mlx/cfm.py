@@ -55,13 +55,6 @@ class MLXCFM:
         mx.eval(*weights.values())
         return self._classes[name](self.manifest, weights)
 
-    def verify_stages(self):
-        if self.session_policy == "staged":
-            with mx.stream(mx.gpu):
-                for name in self._classes:
-                    self._load(name)
-                    mx.clear_cache()
-
     def _run(self, name, operation):
         if self.session_policy == "resident":
             value = operation(self.components[name])

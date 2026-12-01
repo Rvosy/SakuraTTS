@@ -50,7 +50,7 @@ def v5_identity(checkpoint):
     # Full fine-tunes have ordinary torch ZIP headers. Read only their pickle
     # metadata, including HParams, without executing it or opening any storage.
     with zipfile.ZipFile(checkpoint) as archive:
-        metadata = next((key for key in archive.namelist() if key.endswith("/data.pkl")), None)
+        metadata = next((key for key in archive.namelist() if key == "data.pkl" or key.endswith("/data.pkl")), None)
         if metadata:
             with archive.open(metadata) as stream:
                 config = _CheckpointMetadata(stream).load().get("config", {})
@@ -62,14 +62,15 @@ def v5_identity(checkpoint):
 
 def checkpoint_family(checkpoint, source):
     """Use the upstream classifier, with full V5 PK metadata and legacy-source diagnostics."""
-    from process_ckpt import get_sovits_version_from_path_fast
-
     v5 = v5_identity(checkpoint) if Path(checkpoint).is_file() else None
-    if v5 and not (Path(source) / "GPT_SoVITS/module/models_v5.py").is_file():
-        raise FileNotFoundError("GPT-SoVITS source lacks V5 support (GPT_SoVITS/module/models_v5.py). "
-                                "Upgrade runtime/preparation or select V5 source with --official-source.")
+    if v5:
+        if not (Path(source) / "GPT_SoVITS/module/models_v5.py").is_file():
+            raise FileNotFoundError("GPT-SoVITS source lacks V5 support (GPT_SoVITS/module/models_v5.py). "
+                                    "Upgrade runtime/preparation or select V5 source with --official-source.")
+        return v5
+    from process_ckpt import get_sovits_version_from_path_fast
     _, variant, lora = get_sovits_version_from_path_fast(str(checkpoint))
-    return v5 or (variant, lora)
+    return variant, lora
 
 
 def resource_path(checkpoint, source, filename, override, setting):

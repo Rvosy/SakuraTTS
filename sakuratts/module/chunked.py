@@ -181,12 +181,6 @@ class ORTChunkedSoVITS(ORTSoVITS):
         finally:
             self._record_stage(kind, "run", started, chunk_index=chunk_index)
 
-    def verify_stages(self):
-        if self.acoustic_session_policy == "staged":
-            for kind in ("latent", "vocoder"):
-                self._create_session(kind)
-                self._release_session(kind)
-
     def decode(self, codes, phones, ge, ge512, noise, *, noise_scale=0.5, speed=1.0, capture=False):
         if self._closed:
             raise RuntimeError("The split acoustic model has been unloaded")

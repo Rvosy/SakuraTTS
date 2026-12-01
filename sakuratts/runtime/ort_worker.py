@@ -50,9 +50,6 @@ def serve(model, ready, input_stream, output_stream):
                 output = dict(stages, waveform=waveform)
             elif command == "encode_reference":
                 output = {"features": model.encode_reference(arrays["codes"], arrays["phones"], arrays["ge"])}
-            elif command == "verify_stages":
-                model.verify_stages()
-                output = {}
             elif command == "decode_cfm":
                 cancel = Path(meta["cancel_path"]).exists if "cancel_path" in meta else None
                 try:

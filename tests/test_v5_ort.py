@@ -3,6 +3,8 @@
 from io import BytesIO
 import json
 import socket
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -13,6 +15,7 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
+from sakuratts.model import CFM_ONNX
 from sakuratts.module.cfm import synthesize_mel
 from sakuratts.module.sovits import ORTSoVITS, read_manifest
 from sakuratts.runtime.cancellation import SynthesisCancelled
@@ -100,7 +103,7 @@ class WindowsTests(unittest.TestCase):
 
 class ORTTests(unittest.TestCase):
     def setUp(self):
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.codes, self.phones, self.ref = request(652)
 
     def synthesize(self, model, cancel=None):
@@ -118,9 +121,6 @@ class ORTTests(unittest.TestCase):
                 model = ORTSoVITS.load(self.root, acoustic_session_policy="staged", **options)
                 self.assertFalse(model.sessions)
                 with patch.object(model, "_load", wraps=model._load) as opened:
-                    model.verify_stages()
-                    self.assertFalse(model.sessions)
-                    opened.reset_mock()
                     ref = model.encode_reference(self.codes, self.phones, self.ref.ge)
                     self.assertEqual(ref.dtype, np.dtype(dtype))
                     self.assertFalse(model.sessions)
@@ -152,9 +152,9 @@ class ORTTests(unittest.TestCase):
             with self.subTest(device=device):
                 stages = []
 
-                def open_stage(path, *, sess_options, providers, enable_fallback):
+                def open_stage(path, *, sess_options, providers, **options):
                     self.assertEqual(providers[0][0], provider)
-                    self.assertFalse(enable_fallback)
+                    self.assertEqual(options, {"enable_fallback": False} if device == "directml" else {})
                     role = Path(path).stem
                     stages.append(role)
                     self.assertFalse(sess_options.enable_profiling)
@@ -165,7 +165,6 @@ class ORTTests(unittest.TestCase):
                     session.get_outputs.return_value = [half]
 
                     def run(names, feeds, options):
-                        session.disable_fallback.assert_called_once_with()
                         for value in feeds.values():
                             if value.dtype.kind == "f":
                                 self.assertEqual(value.dtype, np.float16)
@@ -212,6 +211,35 @@ class ORTTests(unittest.TestCase):
                 self.assertTrue(options.enable_profiling)
                 self.assertEqual(options.profile_file_prefix, prefix)
 
+    def test_cuda_uses_private_worker_only_with_acoustic_python(self):
+        from sakuratts.backends.cuda.engine import NVIDIAEngine
+        from test_nvidia_package_startup import fixture
+
+        config, _, _ = fixture(self.root)
+        make_graphs(self.root / "sovits", "float32")
+        settings = json.loads(config.read_text())
+        private_python = settings.pop("acoustic_python")
+        for python in (None, private_python):
+            with (
+                self.subTest(python=python),
+                patch("sakuratts.TTS_infer_pack.frontend.load_frontend"),
+                patch("sakuratts.module.sovits.ORTSoVITS.load") as local,
+                patch("sakuratts.runtime.ort_process.ORTProcessSoVITS") as private,
+            ):
+                if python:
+                    settings["acoustic_python"] = python
+                config.write_text(json.dumps(settings))
+                engine = NVIDIAEngine(config, policy="staged", load_references=False)
+                self.addCleanup(engine.close)
+                engine._load_sovits()
+                if python:
+                    self.assertIs(engine.sovits, private.return_value)
+                    self.assertEqual(private.call_args.args, (self.root / "sovits", self.root / python))
+                    local.assert_not_called()
+                else:
+                    self.assertIs(engine.sovits, local.return_value)
+                    private.assert_not_called()
+
     def test_engines_ignore_vits_chunk_options_only_for_cfm(self):
         from sakuratts.backends.cpu.engine import CPUEngine
         from sakuratts.backends.cuda.engine import NVIDIAEngine
@@ -219,7 +247,10 @@ class ORTTests(unittest.TestCase):
         from sakuratts.TTS_infer_pack.runtime import InferenceRuntime
 
         def configure(engine, family, **options):
-            engine.manifests = {"sovits": {"family": family, "dtype": "float32"}}
+            manifest = {"family": family, "dtype": "float32"}
+            if family == "cfm":
+                manifest.update(format=CFM_ONNX, variant="v5turbo")
+            engine.manifests = {"sovits": manifest}
             engine._validate_acoustic_package()
 
         with patch.object(InferenceRuntime, "_prepare_model", configure):
@@ -266,10 +297,9 @@ class WorkerTests(unittest.TestCase):
         codes, phones, ref = request(1050)
         output = np.ones((1, 1, 1050), np.float32)
         ref.fea_ref = ref.fea_ref.astype(np.float16)
-        for data in ({}, {"features": ref.fea_ref}, {"waveform": output}):
+        for data in ({"features": ref.fea_ref}, {"waveform": output}):
             write_message(parent.process.stdout, {"status": "ok", "compute_ms": 1}, data)
         parent.process.stdout.seek(0)
-        parent.verify_stages()
         np.testing.assert_array_equal(parent.encode_reference(codes, phones, ref.ge), ref.fea_ref)
         np.testing.assert_array_equal(parent.synthesize(codes, phones, ref, rng=np.random.default_rng(1),
                                       sample_steps=32, cfg_rate=1.3), output)
@@ -281,7 +311,6 @@ class WorkerTests(unittest.TestCase):
         model.encode_reference.return_value = ref.fea_ref
         replies = BytesIO()
         self.assertEqual(serve(model, {"status": "ready"}, wire, replies), 0)
-        model.verify_stages.assert_called_once()
         model.encode_reference.assert_called_once()
         model.decode_cfm.assert_called_once()
         args = model.decode_cfm.call_args.kwargs
@@ -289,7 +318,6 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(args["cfg_rate"], 1.3)
         np.testing.assert_array_equal(args["fea_ref"], ref.fea_ref)
         replies.seek(0)
-        read_message(replies)
         read_message(replies)
         self.assertEqual(read_message(replies)[1]["features"].dtype, np.float16)
         np.testing.assert_array_equal(read_message(replies)[1]["waveform"], output)
@@ -326,6 +354,22 @@ class WorkerTests(unittest.TestCase):
         finally:
             write_message(parent.process.stdin, {"command": "close"})
             thread.join()
+
+    def test_callback_failure_terminates_worker_with_a_pending_reply(self):
+        # The child holds stdout open. A reader that joins before cleanup will
+        # have to wait for the child to exit successfully on its own.
+        with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(5)"],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+            parent = ORTProcessSoVITS.__new__(ORTProcessSoVITS)
+            parent.process = child
+            error = KeyboardInterrupt("cancel callback interrupted")
+            callback = Mock(side_effect=[False, error])
+            with self.assertRaises(KeyboardInterrupt) as caught:
+                parent._cfm_request({"command": "decode_cfm"}, {}, cancel_requested=callback)
+            self.assertIs(caught.exception, error)
+            self.assertIsNone(parent.process)
+            self.assertNotEqual(child.returncode, 0)
+            self.assertTrue(child.stdin.closed and child.stdout.closed)
 
     def test_worker_remains_available_after_cancel(self):
         wire, replies = BytesIO(), BytesIO()
