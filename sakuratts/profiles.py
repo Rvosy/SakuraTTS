@@ -53,6 +53,9 @@ def resolve_profile(backend, profile, overrides=None):
 
 def resolve_cpu_acoustics(package_format, chunk_frames, session_policy):
     """Select preset defaults from the prepared package; explicit sizes stay strict."""
+    from .model import CFM_ONNX
+    if package_format == CFM_ONNX:
+        return None, session_policy
     chunked = package_format == "sakuratts-sovits-chunked-v1"
     if chunk_frames == "auto":
         if chunked:
@@ -73,7 +76,7 @@ def uses_staged_policy(profile, overrides=None):
 
 def validate_runtime_precision(backend, profile, runtime):
     """A precision preset must not silently run a mismatched acoustic package."""
-    expected = "fp32" if backend == "cpu" or profile in ("fp32", "int8") else (
+    expected = "fp32" if backend in ("cpu", "mlx") or profile in ("fp32", "int8") else (
         "fp16" if profile == "fp16" or backend == "cuda" and profile in ("low-memory", "minimum-memory") else None)
     if expected is not None and runtime.acoustic_precision != expected:
         raise ValueError(f"Profile {profile} requires a {expected} acoustic package; "

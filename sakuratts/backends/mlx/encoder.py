@@ -139,6 +139,30 @@ class MLXSoVITSEncoder:
             x = self.norm(x + y, f"{prefix}.norm_layers_2.{index}")
         return x * mask
 
+    def hidden(self, codes, phones, ge, save):
+        """Shared TextEncoder hidden state before the VITS statistics projection."""
+        quantized = self.weights[CODEBOOK][mx.array(codes[0].astype(np.int32))] + mx.array(0.0, dtype=mx.float32)
+        save("quantized", quantized)
+        y = mx.repeat(quantized, 2, axis=1)
+        mask = mx.ones((1, y.shape[1], 1), dtype=mx.float32)
+        text_mask = mx.ones((1, phones.shape[1], 1), dtype=mx.float32)
+        y = self.conv(y * mask, "enc_p.ssl_proj") * mask
+        y = self.encoder(y * mask, mask, "enc_p.encoder_ssl", self.layers // 2)
+        save("ssl_encoded", y)
+        text = self.weights["enc_p.text_embedding.weight"][mx.array(phones.astype(np.int32))]
+        text = self.encoder(text * text_mask, text_mask, "enc_p.encoder_text", self.layers)
+        save("text_encoded", text)
+        ssl = self.conv(y * mask, "enc_p.mrte.c_pre")
+        context = self.conv(text * text_mask, "enc_p.mrte.text_pre")
+        cross_mask = mask.transpose(0, 2, 1)[:, :, :, None] * text_mask[:, None].transpose(0, 1, 3, 2)
+        y = self.multihead(ssl * mask, context * text_mask, cross_mask, "enc_p.mrte.cross_attention")
+        y = y + ssl + mx.array(ge).transpose(0, 2, 1)
+        y = self.conv(y * mask, "enc_p.mrte.c_post")
+        save("mrte", y)
+        y = self.encoder(y * mask, mask, "enc_p.encoder2", self.layers // 2)
+        save("encoder_hidden", y)
+        return y, mask
+
     def encode(self, codes, phones, ge512, *, speed=1.0, capture=False):
         codes, phones, ge512 = np.asarray(codes), np.asarray(phones), np.asarray(ge512)
         if speed != 1.0:
@@ -160,26 +184,7 @@ class MLXSoVITSEncoder:
             if capture:
                 stages[name] = value.transpose(0, 2, 1)
 
-        quantized = self.weights[CODEBOOK][mx.array(codes[0].astype(np.int32))] + mx.array(0.0, dtype=mx.float32)
-        save("quantized", quantized)
-        y = mx.repeat(quantized, 2, axis=1)
-        mask = mx.ones((1, y.shape[1], 1), dtype=mx.float32)
-        text_mask = mx.ones((1, phones.shape[1], 1), dtype=mx.float32)
-        y = self.conv(y * mask, "enc_p.ssl_proj") * mask
-        y = self.encoder(y * mask, mask, "enc_p.encoder_ssl", self.layers // 2)
-        save("ssl_encoded", y)
-        text = self.weights["enc_p.text_embedding.weight"][mx.array(phones.astype(np.int32))]
-        text = self.encoder(text * text_mask, text_mask, "enc_p.encoder_text", self.layers)
-        save("text_encoded", text)
-        ssl = self.conv(y * mask, "enc_p.mrte.c_pre")
-        context = self.conv(text * text_mask, "enc_p.mrte.text_pre")
-        cross_mask = mask.transpose(0, 2, 1)[:, :, :, None] * text_mask[:, None].transpose(0, 1, 3, 2)
-        y = self.multihead(ssl * mask, context * text_mask, cross_mask, "enc_p.mrte.cross_attention")
-        y = y + ssl + mx.array(ge512.transpose(0, 2, 1))
-        y = self.conv(y * mask, "enc_p.mrte.c_post")
-        save("mrte", y)
-        y = self.encoder(y * mask, mask, "enc_p.encoder2", self.layers // 2)
-        save("encoder_hidden", y)
+        y, mask = self.hidden(codes, phones, ge512, save)
         mean, log_scale = mx.split(self.conv(y, "enc_p.proj") * mask, 2, axis=-1)
         save("mean", mean)
         save("log_scale", log_scale)

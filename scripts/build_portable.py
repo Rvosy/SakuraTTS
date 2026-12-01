@@ -375,7 +375,10 @@ def add_preparation(plan, source):
     marker = json.loads((source / "preparation.json").read_text(encoding="utf-8"))
     if marker.get("format") != "sakuratts-preparation-v1":
         raise ValueError("Unsupported preparation component marker")
-    for field in ("python", "official_source", "language_model", "cnhubert"):
+    fields = ["python", "official_source", "language_model", "cnhubert"]
+    if marker.get("v5_vocoder"):
+        fields.append("v5_vocoder")
+    for field in fields:
         relative = marker[field]
         path = PurePosixPath(relative)
         if path.is_absolute() or ".." in path.parts or ":" in relative or "\\" in relative:
@@ -460,9 +463,11 @@ def assemble(args, plan):
             checksum = digest(path)
             inventory[name] = {"bytes": path.stat().st_size, "sha256": checksum,
                                "component": row.get("component", "product-or-generated")}
+    v5_vocoder = any(row["component"] == "preparation:v5-vocoder" for row in inventory.values())
     manifest = {"format": "sakuratts-portable-bundle-v1", "network_used": False,
                 "release": plan.release, "workers": plan.workers,
-                "synthesis_models_included": False, "personal_references_included": False,
+                "synthesis_models_included": v5_vocoder, "shared_v5_vocoder_included": v5_vocoder,
+                "voice_checkpoints_included": False, "personal_references_included": False,
                 "wheel_sha256": digest(args.wheel), "components": plan.components, "shared_files": plan.shared_files, "files": inventory,
                 "bytes": sum(row["bytes"] for row in inventory.values())}
     write(output / "bundle-manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")

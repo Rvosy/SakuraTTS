@@ -54,7 +54,7 @@ HTTP 非流式调速在模型以原速生成完整 PCM 后执行，使用 FFmpeg
 
 `batch_size=1` 时接收 `parallel_infer` 的原版默认值 `true`，按单项顺序执行；它不改变音频内容。`top_p` 支持 `(0, 1]`。`batch_threshold` 在单项批次下、`sample_steps` 在 V2ProPlus 下、`overlap_length` / `min_chunk_length` 在模式 0/1 下不影响计算。参数用法见 [API v2 使用指南](../api-v2-guide.md)。
 
-HTTP 兼容基准为 GPT-SoVITS `48b1a0169a28582a8984402f82cf438d3bfa6aca`。原版字段、默认值、路由及语言模式保存在 [API 快照](../../tests/fixtures/gpt_sovits_api_v2.json)，来源哈希与提交链接随快照记录。[HTTP 测试](../../tests/test_server.py)验证请求能返回音频、流式输出、忙碌与失败行为，不逐字段锁定源码或 OpenAPI 结构。GET 与 POST 共用请求模型。切换模型、参考与合成失败使用原版 `message` 和 `Exception` 信封；缺失能力可附加 `error=unsupported_feature`。
+V5 的 `sample_steps` 和 `cfg_rate` 省略时按当前模型变体解析，显式值随请求传递。V5 行为基于上游 `6d51ffce`。原有 HTTP 兼容基准为 GPT-SoVITS `48b1a0169a28582a8984402f82cf438d3bfa6aca`。原版字段、默认值、路由及语言模式保存在 [API 快照](../../tests/fixtures/gpt_sovits_api_v2.json)，来源哈希与提交链接随快照记录。[HTTP 测试](../../tests/test_server.py)验证请求能返回音频、流式输出、忙碌与失败行为，不逐字段锁定源码或 OpenAPI 结构。GET 与 POST 共用请求模型。切换模型、参考与合成失败使用原版 `message` 和 `Exception` 信封；缺失能力可附加 `error=unsupported_feature`。
 
 当前 `batch_size=1` 时，非流式请求仍须执行原版 `split_bucket`：按规范化文本长度稳定排序，依次完成各片推理，最后恢复原文音频顺序。模式 1 自动关闭分桶。HTTP 默认开启，低级 Python / CLI 默认关闭以保留已有行为。整条请求共用一个 RNG；报告记录实际执行索引，片段结果按原文排列。字段和调度契约通过不等于采样数值或音质通过。
 
@@ -183,7 +183,7 @@ Windows CUDA 的 `Engine` / `NVIDIAEngine` 及共用该链路的 CLI、HTTP 入�
 
 `MLXSoVITS.load(..., reference=prepared_reference)` 可显式绑定与声学模型家族相同的 V2Pro / V2ProPlus 参考：先按原 FP32 运算准备五项声学投影，再加载不含这 14 个条件权重的实例。绑定保存独立的 `ge/ge512` 快照，维度须匹配模型输入；条件改变时需新建实例，防止复用错误的缓存投影。来源标签和参考转写不参与声学缓存匹配。省略 `reference` 继续加载完整权重；WeightNorm 折叠与 softmax 精度仍是独立选项。
 
-非流式 Python 可分两阶段调用：`generate_prepared_semantic` 返回包含目标音素、参考条件和随机数状态的 CPU 数据，随后由 `synthesize_acoustic` 生成音频。阶段结果不持有 GPT 模型、KV 或回调，调用方可在两个阶段之间卸载 GPT，再加载 SoVITS。声学阶段直接使用请求中的参考，检查实际模型家族与输入形状；来源元数据的变化不会阻止合成。`synthesize_prepared` 组合入口继续可用。
+非流式 Python 可分两阶段调用：`generate_prepared_semantic` 返回包含目标音素、参考条件和随机数状态的 CPU 数据，随后由 `synthesize_acoustic` 生成音频。阶段结果不持有 GPT 模型、KV 或回调，调用方可在两个阶段之间卸载 GPT，再加载 SoVITS。声学阶段使用请求绑定的参考。VITS 噪声随生成长度构造，V5 在对应声学精度下按真实参考 phones 编码 `fea_ref`，并匹配生成音频条件所用的 S2 和 LoRA 底模。`synthesize_prepared` 组合入口继续可用。
 
 分阶段执行保持同一个 RNG 的消耗顺序，不能在声学阶段按 seed 重新初始化。调用方不能在阶段之间修改绑定输入或推进共享 RNG；显式回放 draw / noise 不消耗对应随机数。阶段计算时间不含中间加载、卸载或等待，完整请求耗时由调用方另测。
 

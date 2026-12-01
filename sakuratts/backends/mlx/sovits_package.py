@@ -14,6 +14,11 @@ from sakuratts.module.weight_storage import read_fp32
 def validate_manifest(manifest):
     if manifest.get("dtype") != "float32":
         raise ValueError("MLX acoustic execution requires FP32; FP16 is not implemented")
+    if manifest.get("family") == "cfm":
+        if (manifest.get("format") != "sakuratts-cfm-mlx-v1"
+                or manifest.get("variant") not in ("v5dev", "v5turbo")):
+            raise ValueError("MLX requires a native V5 CFM package")
+        return
     if manifest.get("config", {}).get("model", {}).get("version") not in ("v2Pro", "v2ProPlus"):
         raise ValueError("MLX acoustic execution supports V2Pro and V2ProPlus")
     if manifest.get("format") != "sakuratts-sovits-decode-fp32-v1":

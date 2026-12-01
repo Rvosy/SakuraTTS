@@ -5,12 +5,12 @@
 | 档位 | CPU | AMD DirectML | NVIDIA CUDA | Apple MLX（实验） |
 |---|---|---|---|---|
 | `balanced`（均衡） | 默认档位：ORT INT8 GPT，4 线程；FP32 声学，8 线程，保留模型和 KV | 不提供 | 不提供 | 不提供 |
-| `fp16` | 不提供 | 默认且唯一档位：GPU GPT + 全图 FP16 声学，KV 容量 1280 | FP16 GPT + FP16 分块声学，释放 GPT 请求状态 | 尚未实现 |
+| `fp16` | 不提供 | 默认且唯一档位：GPU GPT + 全图 FP16 声学，KV 容量 1280 | FP16 GPT + FP16 声学，释放 GPT 请求状态 | 尚未实现 |
 | `fp32` | 不提供 | 不提供 | FP32，保留模型 | FP32 decode / 声学，CPU FP64 Prefill |
-| `low-memory`（省内存） | INT8 GPT + FP32 声学，释放 KV，保留模型；分块包默认 256 帧 | 不提供 | FP16，声学 Session 错峰 | FP32，释放 GPT 请求状态 |
-| `minimum-memory`（极限省内存） | INT8 GPT + FP32 声学，GPT / 声学错峰；分块包默认 128 帧，latent / vocoder 也错峰 | 不提供 | FP16，GPT / 声学及声学 Session 错峰 | FP32，GPT / 声学错峰 |
+| `low-memory`（省内存） | INT8 GPT + FP32 声学，释放 KV，保留模型；VITS 分块包默认 256 帧 | 不提供 | FP16，声学 Session 错峰 | FP32，释放 GPT 请求状态 |
+| `minimum-memory`（极限省内存） | INT8 GPT + FP32 声学，GPT / 声学错峰；VITS 分块包默认 128 帧，latent / vocoder 也错峰 | 不提供 | FP16，GPT / 声学及声学 Session 错峰 | FP32，GPT / 声学错峰 |
 
-预设的具体选项由 [profiles.py](../sakuratts/profiles.py) 定义。CPU / DirectML 的详细参数见[设备指南](cpu-amd.md)。MLX 使用原生 V2Pro / V2ProPlus 包，公共转换可从原始权重生成；声学 encoder 在 CPU 执行，flow / decoder 在 Metal 执行。Apple 真机与整合包验收见 [Apple 指南](apple.md)。
+预设的具体选项由 [profiles.py](../sakuratts/profiles.py) 定义。CPU / DirectML 的详细参数见[设备指南](cpu-amd.md)。MLX 的 V2Pro / V2ProPlus 条件编码在 CPU 执行，flow 与 decoder 在 Metal 执行。V5 的三个声学阶段均在 Metal 执行。Apple 真机与整合包验收见 [Apple 指南](apple.md)。
 
 ```powershell
 sakuratts tts MODEL_AMD --backend directml --profile fp16 --text "こんにちは。" --output outputs/hello.wav
@@ -26,11 +26,19 @@ with Engine.load("MODEL_AMD", backend="directml") as engine:
 
 YAML 使用 `sakuratts.backend`、`sakuratts.profile` 和 `sakuratts.runtime_options`。命令行或 Python 显式参数覆盖 YAML 对应字段，`runtime_options` 覆盖预设，显式 `experimental` 再覆盖同名选项。省略 `profile` 时 CPU 选择 `balanced`、DirectML 选择 `fp16`；CUDA 与 MLX 保持原有默认行为。CPU 旧名 `int8`、`compact` 分别映射到 `balanced`、`low-memory`，报告使用新名称。加载按所选实现与资源执行，声学精度需符合显式预设。`minimum-memory` 用于低级 Engine、`tts` 或 `managed` HTTP，默认 `direct` HTTP 不接受错峰加载。
 
-加载已有模型包时，选择档位不会改写包内模型。HTTP 配置提供原始 GPT / SoVITS 权重和准备环境时，首次加载及权重切换按所选档位自动准备资源。CUDA 的三个 FP16 档共用 FP16 分块声学缓存，与 FP32 分开保存；转换期间在临时目录内完成图检查，失败不发布缓存。CPU 两个省内存档共用 FP32 分块包；旧整图包仍可加载，沿用对应的 KV 释放或 GPT / 声学错峰行为。块长依据、准备方式和兼容规则见 [CPU 省内存档位](cpu-amd.md#cpu-省内存档位)。DirectML 默认需要 FP16 GPT、对应容量的静态 Decode 图与 FP16 声学包。运行时不要求设备执行报告或哈希匹配。降精度可能改变采样序列和音频长度，准备和试听方法见[CPU / AMD 指南](cpu-amd.md)。
+加载已有模型包时，选择档位不会改写包内模型。HTTP 配置提供原始 GPT / SoVITS 权重和准备环境时，首次加载及权重切换按所选档位自动准备资源。对 VITS，CUDA 的三个 FP16 档共用 FP16 分块声学缓存，与 FP32 分开保存；转换期间在临时目录内完成图检查，失败不发布缓存。CPU 两个省内存档共用 FP32 分块包；旧整图包仍可加载，沿用对应的 KV 释放或 GPT / 声学错峰行为。块长依据、准备方式和兼容规则见 [CPU 省内存档位](cpu-amd.md#cpu-省内存档位)。DirectML 默认需要 FP16 GPT、对应容量的静态 Decode 图与 FP16 声学包。运行时不要求设备执行报告或哈希匹配。降精度可能改变采样序列和音频长度，准备和试听方法见[CPU / AMD 指南](cpu-amd.md)。
 
 CPU 模式不加载 GPU 执行器。DirectML 把 GPT Transformer 与声学模型放在 GPU，文本处理、embedding 和采样仍使用 CPU。默认 GPT 线程数为 4，DirectML 声学的 CPU 部分为 2 线程。两条路径都允许显式调整线程、容量和驻留策略；其他 CPU / AMD 候选仅保留在[历史实验](../research/notes/cpu-amd-precision-listening-20260927.md)，不再作为公开档位。
 
-## NVIDIA 既有档位与实测
+## V5 的档位与分窗
+
+Turbo 与 Dev 共用上表中的档位。CPU 和 MLX 的声学精度为 FP32。CUDA 的 `fp16`、`low-memory`、`minimum-memory` 与 DirectML 的 `fp16` 使用 FP16 条件编码、DiT 估计器和 Vocoder。
+
+`policy` 管理 GPT 和声学模型的驻留。`acoustic_session_policy=staged` 在 V5 中依次加载条件编码器、DiT、Vocoder。DiT 在同一片段的所有窗口与 Euler 步间持续驻留。CPU 和 MLX 的极限档、CUDA 的两个省显存档使用该声学错峰策略。CUDA 在私有 ORT 进程内完成一个片段的分窗、CFG 和解码。
+
+`acoustic_chunk_frames` 仅作用于 VITS。V5 先对齐参考特征与 mel，从末尾保留至多 500 帧。每个目标窗取 `min(640, 1000 - 参考帧数)` 帧，后续窗沿用原参考的前缀，最后至多 32 帧接入上一窗生成的尾部。Turbo 的默认值为 4 步、CFG 0，Dev 为 32 步、CFG 1.30。两者的噪声温度均为 0.875。
+
+## NVIDIA VITS 既有档位与实测
 
 CUDA 提供 FP32 和三个 FP16 档位，分别对应下表中的 A、C、E、H。未指定档位或实验选项时，运行时使用 FP32。FP16 的人工听音验收尚未完成。
 
@@ -78,7 +86,7 @@ CUDA 提供 FP32 和三个 FP16 档位，分别对应下表中的 A、C、E、H�
 
 数值来自 RTX 5060 8 GB、Windows WDDM、Sakura V2ProPlus 日文单请求，使用准备好的中性参考、`cut0` 分句设置。MB 为十进制单位；显存是同一时刻主进程与声学 worker 的 Dedicated Usage 之和，空闲取请求后约 1 秒的稳定值。耗时为持续采样下的热请求中位数；FP32 与 FP16 来自不同轮次，输出长度也有差异。其他模型、输入和设备需分别测量。详见 [FP32／FP16 对照](https://github.com/Rvosy/SakuraTTS/blob/main/research/notes/low-vram-20260921.md)及[声学错峰实测](https://github.com/Rvosy/SakuraTTS/blob/main/research/notes/acoustic-session-staging-20260921.md)。
 
-## 选择与使用
+## NVIDIA VITS 档位的选择与使用
 
 A 需要 FP32 声学包。C、E、H 都需要 FP16 分块声学包，默认块长 256。使用原始权重的 HTTP 配置可通过 `sakuratts.profile` 自动准备，已有部署包则需自行选择匹配资源。下面的 JSON 文件是 `--experimental` 的执行选项，模型路径另行传入。
 

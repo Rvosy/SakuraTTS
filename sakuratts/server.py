@@ -52,7 +52,8 @@ class SpeechRequest(BaseModel):
     streaming_mode: int | bool = False
     parallel_infer: bool = True
     repetition_penalty: float = 1.35
-    sample_steps: int = 32
+    sample_steps: Optional[int] = None
+    cfg_rate: Optional[float] = None
     super_sampling: bool = False
     overlap_length: int = 2
     min_chunk_length: int = 16

@@ -84,7 +84,9 @@ def _check_runtime_packages(config_path, *, backend=None, profile=None,
         checked_file(paths["gpt"], gpt["weights"]["file"])
     is_fp16 = manifests["sovits"].get("dtype") == "float16"
     precision_options = {"allow_experimental_fp16": True} if is_fp16 else {}
-    if backend in ("cpu", "cuda"):
+    if manifests["sovits"].get("family") == "cfm":
+        precision_options["acoustic_session_policy"] = options.get("acoustic_session_policy", "resident")
+    elif backend in ("cpu", "cuda"):
         precision_options.update(acoustic_chunk_frames=options.get("acoustic_chunk_frames"),
             acoustic_session_policy=options.get("acoustic_session_policy", "resident"))
         if backend == "cpu":

@@ -62,15 +62,20 @@ def preparation_settings(settings):
         config = json.loads(marker.read_text(encoding="utf-8"))
         if config.get("format") != "sakuratts-preparation-v1":
             raise ValueError("Unsupported portable preparation marker")
-        for name in ("python", "official_source", "language_model"):
+        names = ["python", "official_source", "language_model"]
+        if config.get("v5_vocoder") and not settings.get("v5_vocoder"):
+            names.append("v5_vocoder")
+        for name in names:
             relative = PurePosixPath(config[name])
             if (relative.is_absolute() or ".." in relative.parts
                     or ":" in str(relative) or "\\" in str(relative)):
                 raise ValueError("Preparation paths must stay inside runtime/preparation")
             path = preparation / relative
-            resolved = path.resolve(strict=True)
+            resolved = path.resolve(strict=name != "v5_vocoder")
             if preparation.resolve() not in resolved.parents:
                 raise ValueError("Preparation path escaped runtime/preparation")
+            if name == "v5_vocoder" and not resolved.is_file():
+                continue
             settings[name] = os.path.abspath(path) if name == "python" else str(resolved)
     elif bundle.get("has_preparation"):
         raise FileNotFoundError("The bundled preparation component is incomplete: " + str(marker))

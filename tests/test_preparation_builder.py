@@ -94,7 +94,7 @@ class PreparationBuilderTests(unittest.TestCase):
             root = Path(temporary)
             for directory in builder.SOURCE_DIRECTORIES:
                 put(root, directory + "/example.py")
-            for name in (*builder.SOURCE_FILES, *builder.AUXILIARY_FILES):
+            for name in (*builder.SOURCE_FILES, *builder.JAPANESE_DICTIONARY, *builder.AUXILIARY_FILES):
                 put(root, name)
             put(root, "tools/i18n/locale/en_US.json", "{}")
             for name in ("GPT_weights/user.ckpt", "reference.wav", "GPT_SoVITS/pretrained_models/s2G.pth",
@@ -104,6 +104,7 @@ class PreparationBuilderTests(unittest.TestCase):
             plan = builder.Plan()
             builder.add_official_sources(plan, root)
             keys = set(plan.files)
+            self.assertEqual(plan.files[builder.MARKER["v5_vocoder"]]["component"], "v5-vocoder")
             self.assertIn("official/GPT_SoVITS/text/example.py", keys)
             self.assertIn("official/GPT_SoVITS/pretrained_models/chinese-hubert-base/pytorch_model.bin", keys)
             self.assertFalse(any("user.ckpt" in name or "s2G.pth" in name or "private.json" in name or "secret.py" in name or "generator.pt" in name or "reference.wav" in name for name in keys))
@@ -144,7 +145,7 @@ class PreparationBuilderTests(unittest.TestCase):
             root = Path(temporary)
             for directory in builder.SOURCE_DIRECTORIES:
                 put(root, directory + "/example.py")
-            for name in (*builder.SOURCE_FILES, *builder.AUXILIARY_FILES[:-1]):
+            for name in (*builder.SOURCE_FILES, *builder.JAPANESE_DICTIONARY, *builder.AUXILIARY_FILES[:-1]):
                 put(root, name)
             language = put(root, "local-cache/lid.176.bin", "cached-language-model")
             plan = builder.Plan()

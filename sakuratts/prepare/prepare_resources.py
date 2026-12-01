@@ -77,7 +77,7 @@ def reference_inputs(path):
     if not references:
         raise ValueError("At least one reference is required for preparation")
     for ref in references:
-        if not ref.get("text", "").strip():
+        if not ref.get("audio_only") and not (ref.get("text") or "").strip():
             raise ValueError("Reference preparation requires a transcript")
         if ref.get("language") != "ja" and "text_features" not in ref:
             raise ValueError("Use sakuratts convert --reference-language to prepare this transcript")
@@ -253,8 +253,9 @@ def load_reference_engine(job, run):
     os.chdir(root)
     import fast_langdetect
     import torch
+    from sakuratts.prepare.v5_resources import checkpoint_family
+    family, lora = checkpoint_family(job["sovits"], root)
     from GPT_SoVITS.TTS_infer_pack.TTS import TTS, TTS_Config
-    from process_ckpt import get_sovits_version_from_path_fast
 
     if job["device"] == "cuda" and not torch.cuda.is_available():
         raise RuntimeError("CUDA was requested for reference preparation but is unavailable")
@@ -265,14 +266,28 @@ def load_reference_engine(job, run):
     fast_langdetect.infer._default_detector = fast_langdetect.infer.LangDetector(
         fast_langdetect.infer.LangDetectConfig(cache_dir=frontend))
 
+    from sakuratts.model import V5_VARIANTS
+
     class ReferenceOnlyTTS(TTS):
         def _init_models(self):
-            self.init_vits_weights(self.configs.vits_weights_path)
+            if family in V5_VARIANTS:
+                from sakuratts.prepare.sovits_checkpoint import load_checkpoint
+                checkpoint = load_checkpoint(job["sovits"], root, v5_base=job.get("v5_base"))
+                model = checkpoint.model
+                # HuBERT codes and ge only require these three submodules.
+                del model.cfm, model.enc_p, model.wns1, model.bridge, model.linear_mel
+                self.vits_model = model.to(device=self.configs.device,
+                                           dtype=torch.float16 if self.configs.is_half else torch.float32)
+                self.is_v2pro = False
+                for field in ("sampling_rate", "filter_length", "hop_length", "win_length"):
+                    setattr(self.configs, field, checkpoint.config["data"][field])
+                self.base_digest = digest(checkpoint.base_path) if lora else None
+            else:
+                self.init_vits_weights(self.configs.vits_weights_path)
             self.init_cnhuhbert_weights(self.configs.cnhuhbert_base_path)
 
-    _, family, lora = get_sovits_version_from_path_fast(job["sovits"])
-    if family not in ("v2Pro", "v2ProPlus") or lora:
-        raise ValueError("Reference preparation supports non-LoRA V2Pro and V2ProPlus checkpoints")
+    if family not in V5_VARIANTS and (family not in ("v2Pro", "v2ProPlus") or lora):
+        raise ValueError("Unsupported acoustic checkpoint for reference preparation: " + family)
     config_data = {"custom": {"version": family, "device": job["device"], "is_half": job["precision"] == "fp16",
                    "t2s_weights_path": job["gpt"], "vits_weights_path": job["sovits"],
                    "bert_base_path": str(root / "GPT_SoVITS/pretrained_models/chinese-roberta-wwm-ext-large"),
@@ -312,11 +327,19 @@ def worker(job_file, session=None):
         except ImportError as error:
             raise RuntimeError("Preparation interpreter lacks an official source dependency: " + str(error)
                                + ". Install the development dependencies or pass --python with the existing official interpreter.") from error
+        from sakuratts.model import V5_VARIANTS
+        from sakuratts.module.reference_condition import CFM_FORMAT, FORMAT
         family = engine.configs.version
+        cfm = family in V5_VARIANTS
         for ref in job["references"]:
             phase = time.perf_counter()
             engine.set_ref_audio(ref["audio"])
-            if "text_features" in ref:
+            arrays = {}
+            prompt = normalized = None
+            if ref.get("audio_only"):
+                if not cfm:
+                    raise ValueError("Audio-only reference preparation requires V5")
+            elif "text_features" in ref:
                 with np.load(ref["text_features"], allow_pickle=False) as features:
                     phones, bert = features["phones"], features["bert"]
                     normalized = features["normalized"].item()
@@ -327,26 +350,37 @@ def worker(job_file, session=None):
                     prompt += "。"
                 phones, bert, normalized = engine.text_preprocessor.segment_and_extract_feature_for_text(prompt, "ja", family)
                 bert = bert.detach().float().cpu().numpy()
+            if prompt is not None:
+                arrays.update(reference_phones=np.asarray(phones, dtype=np.int64), reference_bert=bert)
             with torch.no_grad():
                 spec, audio = engine.prompt_cache["refer_spec"][0]
                 spec = spec.to(dtype=engine.precision, device=job["device"])
                 mask = commons.sequence_mask(torch.LongTensor([spec.size(2)]).to(spec.device), spec.size(2)).unsqueeze(1).to(spec.dtype)
                 ge = engine.vits_model.ref_enc(spec[:, :704] * mask, mask)
-                sv = engine.sv_model.compute_embedding3(audio)
-                ge += engine.vits_model.sv_emb(sv).unsqueeze(-1)
-                ge = engine.vits_model.prelu(ge)
-                ge = torch.stack([ge], 0).mean(0)
-                ge512 = engine.vits_model.ge_to512(ge.transpose(2, 1)).transpose(2, 1)
-            arrays = {"reference_phones": np.asarray(phones, dtype=np.int64),
-                      "prompt_semantic": engine.prompt_cache["prompt_semantic"].detach().cpu().numpy().astype(np.int64).reshape(-1),
-                      "reference_bert": bert,
-                      "ge": ge.detach().float().cpu().numpy(), "ge512": ge512.detach().float().cpu().numpy()}
-            validate_arrays(arrays)
+                if cfm:
+                    from GPT_SoVITS.TTS_infer_pack.TTS import mel_fn_v4, norm_spec, resample
+                    raw = engine.prompt_cache["raw_audio"].float()
+                    if raw.shape[0] == 2:
+                        raw = raw.mean(0, keepdim=True)
+                    sr = engine.prompt_cache["raw_sr"]
+                    if sr != 32000:
+                        raw = resample(raw, sr, 32000, spec.device)
+                    arrays["mel_ref"] = norm_spec(mel_fn_v4(raw)).float().cpu().numpy()
+                else:
+                    sv = engine.sv_model.compute_embedding3(audio)
+                    ge += engine.vits_model.sv_emb(sv).unsqueeze(-1)
+                    ge = engine.vits_model.prelu(ge)
+                    ge = torch.stack([ge], 0).mean(0)
+                    ge512 = engine.vits_model.ge_to512(ge.transpose(2, 1)).transpose(2, 1)
+                    arrays["ge512"] = ge512.detach().float().cpu().numpy()
+            arrays.update(ge=ge.detach().float().cpu().numpy(), prompt_semantic=engine.prompt_cache[
+                "prompt_semantic"].detach().cpu().numpy().astype(np.int64).reshape(-1))
+            validate_arrays(arrays, cfm=cfm)
             package = Path(job["output"]) / "references" / ref["tone"]
             package.mkdir(parents=True, exist_ok=False)
             archive = package / "conditions.npz"
             np.savez(archive, **arrays)
-            manifest = {"format": "sakuratts-prepared-reference-v1", "model_family": family,
+            manifest = {"format": CFM_FORMAT if cfm else FORMAT, "model_family": family,
                         "identity": {"gpt_checkpoint_sha256": job["source_hashes"][job["gpt"]],
                             "sovits_checkpoint_sha256": job["source_hashes"][job["sovits"]],
                             "audio_sha256": job["source_hashes"][ref["audio"]], "official_commit": job["source_id"],
@@ -361,6 +395,8 @@ def worker(job_file, session=None):
                         "arrays": {name: {"dtype": str(a.dtype), "shape": list(a.shape), "bytes": a.nbytes,
                             "sha256_raw_c_order": hashlib.sha256(a.tobytes()).hexdigest()} for name, a in arrays.items()},
                         "provenance": {"preparation_job": str(job_file), "source_files_sha256": job["source_hashes"]}}
+            if cfm and engine.base_digest:
+                manifest["identity"]["base_checkpoint_sha256"] = engine.base_digest
             write_json(package / "manifest.json", manifest)
             result["references"].append({"tone": ref["tone"], "package": str(package),
                                          "elapsed_seconds": time.perf_counter() - phase})
@@ -404,6 +440,7 @@ def main(argv=None, session=None):
     reference_source.add_argument("--inputs", type=Path, help="JSON containing gpt, sovits and references, without a character directory")
     parser.add_argument("--frontend", type=Path, help="Reuse and verify an existing frontend package")
     parser.add_argument("--cnhubert", type=Path, help="Explicit upstream cnhuhbert_base_path")
+    parser.add_argument("--v5-base", type=Path, help="Base S2 checkpoint for a V5 LoRA")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--python", type=Path, default=Path(sys.executable))
     parser.add_argument("--language-model", type=Path, help="Existing complete lid.176.bin; defaults to the official pretrained_models directory")
@@ -467,6 +504,8 @@ def main(argv=None, session=None):
            "references": references, "cpu_threads": args.cpu_threads,
            "cache_dir": str((args.cache_dir or output / "cache").resolve()),
            "source_hashes": source_hashes}
+    if args.v5_base:
+        job["v5_base"] = str(args.v5_base.resolve(strict=True))
     run = output / ("prepare-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ"))
     run.mkdir(parents=True, exist_ok=False)
     job_file = run / "job.json"

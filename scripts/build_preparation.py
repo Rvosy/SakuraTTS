@@ -2,7 +2,7 @@
 
 The output is copied under runtime/preparation by build_portable.py. Installed
 distributions are selected by dependency metadata and copied through RECORD;
-the original environment, user voices and synthesis base models are excluded.
+the component includes the public V5 vocoder shared by all voices.
 """
 
 import argparse
@@ -38,7 +38,7 @@ class PreparationPlan(Plan):
 # These imports are required by the upstream reference-only TTS constructor,
 # including modules imported eagerly even when their synthesis branch is unused.
 ROOT_REQUIREMENTS = (
-    "torch", "torchaudio", "transformers", "onnx>=1.16", "soundfile", "librosa",
+    "torch", "torchaudio", "transformers", "onnx>=1.16", "soundfile", "librosa", "resampy==0.4.3",
     "x-transformers", "fast-langdetect", "split-lang", "pytorch-lightning",
     "peft", "ffmpeg-python", "cn2an", "pypinyin", "jieba-fast", "jieba",
     "PyYAML", "tqdm", "matplotlib", _helpers.PREPARATION_THREADPOOLCTL,
@@ -51,22 +51,26 @@ SOURCE_DIRECTORIES = (
 )
 SOURCE_FILES = (
     "GPT_SoVITS/process_ckpt.py", "GPT_SoVITS/sv.py", "GPT_SoVITS/utils.py", "tools/audio_sr.py",
-    "GPT_SoVITS/text/opencpop-strict.txt", "GPT_SoVITS/text/ja_userdic/userdict.csv",
-    "GPT_SoVITS/text/ja_userdic/userdict.md5", "GPT_SoVITS/text/ja_userdic/user.dict",
-    "LICENSE", "tools/AP_BWE_main/LICENSE",
+    "GPT_SoVITS/text/opencpop-strict.txt",
+    "tools/acceleration.py", "tools/portable_runtime.py", "LICENSE", "tools/AP_BWE_main/LICENSE",
 )
-# Public analysis resources only. No GPT, SoVITS, vocoder or upsampler weights.
+# Keep the compiled user dictionary, its source and its recorded digest together.
+JAPANESE_DICTIONARY = tuple("GPT_SoVITS/text/ja_userdic/" + name
+                            for name in ("userdict.csv", "userdict.md5", "user.dict"))
+V5_VOCODER = "GPT_SoVITS/pretrained_models/gsv-v5-pretrained/vocoder.pth"
 AUXILIARY_FILES = (
     "GPT_SoVITS/pretrained_models/chinese-hubert-base/config.json",
     "GPT_SoVITS/pretrained_models/chinese-hubert-base/preprocessor_config.json",
     "GPT_SoVITS/pretrained_models/chinese-hubert-base/pytorch_model.bin",
     "GPT_SoVITS/pretrained_models/sv/pretrained_eres2netv2w24s4ep4.ckpt",
+    V5_VOCODER,
     "GPT_SoVITS/pretrained_models/fast_langdetect/lid.176.bin",
 )
 MARKER = {
     "format": "sakuratts-preparation-v1", "python": "python.exe", "official_source": "official",
     "cnhubert": "official/GPT_SoVITS/pretrained_models/chinese-hubert-base",
     "language_model": "official/GPT_SoVITS/pretrained_models/fast_langdetect/lid.176.bin",
+    "v5_vocoder": "official/" + V5_VOCODER,
     "default_device": "cpu", "default_precision": "fp32",
 }
 
@@ -97,7 +101,7 @@ def add_interpreter(plan, base, vc_runtime=None):
     return _helpers.add_interpreter(plan, base, vc_runtime=vc_runtime)
 
 
-def add_official_sources(plan, source, language_model=None):
+def add_official_code(plan, source):
     for name in SOURCE_DIRECTORIES:
         for path in tree(source / name):
             if path.suffix == ".py" or path.name.upper().startswith(("LICENSE", "COPYING", "NOTICE")):
@@ -106,7 +110,16 @@ def add_official_sources(plan, source, language_model=None):
         plan.add(source / name, "official/" + name, "gpt-sovits-source")
     for path in sorted((source / "tools/i18n/locale").glob("*.json")):
         plan.add(path, "official/" + path.relative_to(source).as_posix(), "gpt-sovits-source")
+
+
+def add_official_sources(plan, source, language_model=None, v5_vocoder=None):
+    add_official_code(plan, source)
+    for name in JAPANESE_DICTIONARY:
+        plan.add(source / name, "official/" + name, "gpt-sovits-source")
     for name in AUXILIARY_FILES:
+        if name == V5_VOCODER:
+            plan.add(v5_vocoder or source / name, "official/" + name, "v5-vocoder")
+            continue
         local = language_model if name.endswith("fast_langdetect/lid.176.bin") and language_model is not None else source / name
         plan.add(local, "official/" + name, "public-analysis-resource")
 
@@ -176,7 +189,7 @@ def make_plan(args):
         raise FileNotFoundError("Local OpenJTalk dictionary and COPYING are required: " + str(dictionary))
     for path in tree(dictionary):
         plan.add(path, site_target + "/" + path.relative_to(frontend_site).as_posix(), "openjtalk-dictionary")
-    add_official_sources(plan, args.official_source, args.language_model)
+    add_official_sources(plan, args.official_source, args.language_model, args.v5_vocoder)
     for path in tree(args.english_resources):
         plan.add(path, "official/english/" + path.relative_to(args.english_resources).as_posix(),
                  "english-frontend-resources")
@@ -218,8 +231,10 @@ def license_inventory(plan):
             path for path in plan.files if path.startswith("official/chinese/notices/"))
     result["gpt-sovits-source"] = {"notices": sorted(path for path in plan.files if path.startswith("official/") and Path(path).name.upper().startswith(("LICENSE", "NOTICE", "COPYING")))}
     result["openjtalk-dictionary"] = {"notices": sorted(path for path in plan.files if "/pyopenjtalk/" in path and Path(path).name == "COPYING")}
+    result["v5-vocoder"] = {"files": [V5_VOCODER], "notices": ["auxiliary-model-sources.json",
+        "licenses/GPT-SoVITS-model-card.md", "licenses/portable-resources.md"]}
     result["public-analysis-resource"] = {
-        "files": list(AUXILIARY_FILES), "notices": ["auxiliary-model-sources.json", "licenses/GPT-SoVITS-model-card.md", "licenses/fasttext-language-identification.html", "licenses/fasttext-CC-BY-SA-3.0.txt", "licenses/HuBERT-model-card.md", "licenses/ERes2NetV2-model-card.md", "licenses/Apache-2.0.txt", "licenses/portable-resources.md"],
+        "files": [f for f in AUXILIARY_FILES if f != V5_VOCODER], "notices": ["auxiliary-model-sources.json", "licenses/GPT-SoVITS-model-card.md", "licenses/fasttext-language-identification.html", "licenses/fasttext-CC-BY-SA-3.0.txt", "licenses/HuBERT-model-card.md", "licenses/ERes2NetV2-model-card.md", "licenses/Apache-2.0.txt", "licenses/portable-resources.md"],
         "license_status": "Distribution declarations, original model cards and fastText attribution are included; see licenses/portable-resources.md.",
     }
     return {"format": "sakuratts-preparation-licenses-v1", "components": result}
@@ -265,7 +280,8 @@ def assemble(args, plan, stem, paths):
         inventory[name] = {"bytes": path.stat().st_size, "sha256": digest(path), "component": "generated"}
     manifest = {"format": "sakuratts-preparation-bundle-v1", "network_used": False,
                 "release": plan.release,
-                "synthesis_models_included": False, "personal_references_included": False,
+                "synthesis_models_included": True, "shared_v5_vocoder_included": True,
+                "voice_checkpoints_included": False, "personal_references_included": False,
                 "auxiliary_analysis_models_included": True,
                 "source_sha256": digest(args.official_source / "GPT_SoVITS/TTS_infer_pack/TTS.py"),
                 "components": plan.components, "files": inventory,
@@ -283,6 +299,7 @@ def main():
     parser.add_argument("--minimum-macos", default="14.0")
     parser.add_argument("--plan-only", action="store_true")
     parser.add_argument("--language-model", type=Path, help="Local lid.176.bin; defaults to the upstream pretrained_models directory")
+    parser.add_argument("--v5-vocoder", type=Path, help="Public V5 vocoder.pth; defaults to gsv-v5-pretrained")
     parser.add_argument("--runtime-site", type=Path,
                         help="CPU torch, torchaudio and onnxruntime site-packages overriding --site")
     parser.add_argument("--chinese-resources", type=Path, help="Offline resource directory produced by prepare_chinese_frontend.py")

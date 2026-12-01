@@ -189,5 +189,33 @@ class ChunkedSessionPolicyTests(unittest.TestCase):
             self.assertEqual(fixture.events, [])
             model.close()
 
+    def test_worker_checks_staged_vits_graphs_before_committing_a_model_switch(self):
+        from io import BytesIO
+        from sakuratts.runtime.ort_worker import serve
+        from sakuratts.runtime.protocol import read_message, write_message
+
+        for failure in (None, "vocoder.create"):
+            with self.subTest(failure=failure):
+                fixture = RuntimeFixture(self.manifest, fail_at=failure)
+                with patch.dict(sys.modules, {"onnxruntime": fixture.module}), \
+                        patch("sakuratts.backends.cuda.runtime.configure_cuda"):
+                    model = ORTSoVITS.load(self.root, **OPTIONS, acoustic_arena_shrink=True,
+                                          acoustic_session_policy="staged")
+                    wire, replies = BytesIO(), BytesIO()
+                    write_message(wire, {"command": "verify_stages"})
+                    write_message(wire, {"command": "close"})
+                    wire.seek(0)
+                    status = serve(model, {"status": "ready"}, wire, replies)
+                    replies.seek(0)
+                    read_message(replies)
+                    reply, _ = read_message(replies)
+                    self.assertEqual(status, int(failure is not None))
+                    if failure:
+                        self.assertIn("original vocoder.create", reply["error"])
+                    else:
+                        self.assertEqual(reply["status"], "ok")
+                    self.assertEqual(fixture.max_live, 1)
+                    self.assertTrue(all(ref() is None for ref in fixture.sessions))
+
 if __name__ == "__main__":
     unittest.main()

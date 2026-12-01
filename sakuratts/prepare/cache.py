@@ -18,13 +18,25 @@ def conversion_settings(settings):
                              "Use the complete bundle, or install the matching component in runtime/preparation.")
         raise ValueError("Checkpoint conversion requires sakuratts." + " and sakuratts.".join(missing)
                          + " in --tts-config")
-    return {key: settings[key] for key in ("official_source", "python")}
+    return {key: settings[key] for key in ("official_source", "python", "v5_base", "v5_vocoder") if settings.get(key)}
+
+
+def acoustic_identity(checkpoint, options, backend, experimental, kind=None):
+    from .converter import _preparation_identity
+    from .v5_resources import conversion_resources, v5_identity
+    from ..module.reference_condition import sha256_file
+    v5 = v5_identity(checkpoint) if kind != "gpt" else None
+    target = _preparation_identity(backend, experimental, kind=kind, v5=v5)
+    if v5:
+        for key, path in conversion_resources(checkpoint, options, *v5).items():
+            target[key] = sha256_file(path)
+    return target
 
 
 def prepare_initial_model(settings, experimental=None):
     import hashlib
     import json
-    from .converter import convert, _preparation_identity, acoustic_converter
+    from .converter import convert, acoustic_converter
     from ..runtime.portable import bundle_root
     from ..module.reference_condition import sha256_file
     options = conversion_settings(settings)
@@ -33,7 +45,7 @@ def prepare_initial_model(settings, experimental=None):
         from ..profiles import resolve_profile
         _, experimental = resolve_profile(backend, settings["profile"], experimental)
     identity = {kind: sha256_file(settings[kind + "_checkpoint"]) for kind in ("gpt", "sovits")}
-    identity["target"] = _preparation_identity(backend, experimental)
+    identity["target"] = acoustic_identity(settings["sovits_checkpoint"], options, backend, experimental)
     identity["source"] = sha256_file(Path(options["official_source"]) / "GPT_SoVITS/TTS_infer_pack/TTS.py")
     portable_root = bundle_root()
     if portable_root is None:
@@ -67,7 +79,7 @@ def prepare_initial_model(settings, experimental=None):
 def prepare_checkpoint(kind, path, digest, settings, *, backend, experimental=None):
     import hashlib
     import json
-    from .converter import convert_checkpoint, _preparation_identity, acoustic_converter
+    from .converter import convert_checkpoint, acoustic_converter
     from ..runtime.portable import bundle_root
     from ..module.reference_condition import sha256_file
     options = conversion_settings(settings)
@@ -78,7 +90,7 @@ def prepare_checkpoint(kind, path, digest, settings, *, backend, experimental=No
     script = "convert_gpt.py" if kind == "gpt" else acoustic_converter(backend)
     converter_hash = sha256_file(Path(__file__).parent / script)
     identity = digest + source_hash + kind + converter_hash
-    identity += json.dumps(_preparation_identity(backend, experimental, kind=kind), sort_keys=True)
+    identity += json.dumps(acoustic_identity(path, options, backend, experimental, kind=kind), sort_keys=True)
     portable_root = bundle_root()
     if portable_root is not None:
         identity += sha256_file(portable_root / "runtime/preparation/preparation-manifest.json")

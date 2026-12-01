@@ -1,4 +1,4 @@
-"""One supported-language request using an offline prepared V2Pro reference.
+"""One supported-language request using a prepared acoustic reference.
 
 This composition has no file or backend imports. Models and the real text
 frontend are supplied by the caller. Saved target features/tokens are never an
@@ -12,6 +12,8 @@ import numpy as np
 
 from sakuratts.AR.generation import SemanticGeneration, check_cancelled, generate_semantic
 from sakuratts.module.reference_condition import PreparedReference
+from sakuratts.model import V5_VARIANTS
+from sakuratts.module import cfm, vits
 from sakuratts.text.profiles import SUPPORTED_LANGUAGE_MODES, language_profile
 
 
@@ -83,9 +85,17 @@ def _validate_reference(reference, sovits=None):
     if identity["reference_language"] not in SUPPORTED_LANGUAGE_MODES:
         raise ValueError("Unsupported prepared reference language: " + identity["reference_language"])
     family = reference.manifest["model_family"]
-    if (family not in ("v2Pro", "v2ProPlus")
-            or sovits is not None and sovits.encoder.manifest["config"]["model"]["version"] != family):
-        raise ValueError("Reference family and acoustic architecture must match (V2Pro/V2ProPlus)")
+    manifest = None
+    if sovits is not None:
+        manifest = sovits.manifest if hasattr(sovits, "manifest") else sovits.encoder.manifest
+    if (family not in ("v2Pro", "v2ProPlus", *V5_VARIANTS)
+            or manifest is not None and manifest["config"]["model"]["version"] != family):
+        raise ValueError("Reference family and acoustic architecture must match")
+    if sovits is not None and family in V5_VARIANTS:
+        source = manifest["source"]
+        if (identity["sovits_checkpoint_sha256"] != source["checkpoint_sha256"]
+                or identity.get("base_checkpoint_sha256") != source.get("base_checkpoint_sha256")):
+            raise ValueError("V5 reference and acoustic checkpoint must match")
 
 
 def prepare_text_request(text, language, frontend, *, split_method="cut0"):
@@ -172,7 +182,8 @@ def generate_prepared_semantic(prepared: PreparedText, reference: PreparedRefere
 
 
 def synthesize_acoustic(request: PreparedSemantic, *, sovits, speed=1.0, noise_scale=0.5,
-                        fragment_interval=0.3, acoustic_noise=None, cancel_requested=None):
+                        fragment_interval=0.3, acoustic_noise=None, cancel_requested=None,
+                        sample_steps=None, cfg_rate=None, joint_cache=None):
     """Decode this request with its bound reference and remaining RNG state.
 
     Model loading/unloading and caller time between phases are excluded from
@@ -184,32 +195,26 @@ def synthesize_acoustic(request: PreparedSemantic, *, sovits, speed=1.0, noise_s
         raise ValueError("Require speed=1 and a nonnegative fragment interval")
     reference = request.reference
     _validate_reference(reference, sovits)
-    sovits.validate_reference(reference)
     check_cancelled(cancel_requested, "before_acoustic")
-    config = sovits.encoder.manifest["config"]
     start = time.perf_counter()
     semantic = request.generation.semantic
     target = request.prepared.target
-    target_phones = request.target_phones
-    noise_shape = (1, config["model"]["inter_channels"],
-                   semantic.shape[-1] * config["semantic_upsample_factor"])
-    if acoustic_noise is None:
-        acoustic_noise = request.rng.standard_normal(noise_shape, dtype=np.float32)
+    phones = request.target_phones[None, :]
+    variant = reference.manifest["model_family"]
+    if variant in V5_VARIANTS:
+        waveform, rate = cfm.synthesize(sovits, semantic, phones, reference, request.rng,
+            sample_steps=sample_steps, cfg_rate=cfg_rate, joint_cache=joint_cache, cancel_requested=cancel_requested)
     else:
-        acoustic_noise = np.asarray(acoustic_noise)
-        if (acoustic_noise.dtype != np.float32 or acoustic_noise.shape != noise_shape
-                or not np.isfinite(acoustic_noise).all()):
-            raise ValueError(f"Acoustic noise must be finite FP32 with generated-history shape {noise_shape}")
-    waveform = sovits.decode(semantic, target_phones[None, :], reference.ge, reference.ge512,
-                             acoustic_noise, noise_scale=noise_scale, speed=speed)
+        waveform, rate = vits.synthesize(sovits, semantic, phones, reference, request.rng,
+                                         noise=acoustic_noise, noise_scale=noise_scale, speed=speed)
     check_cancelled(cancel_requested, "after_acoustic")
     acoustic_done = time.perf_counter()
     waveform = np.asarray(waveform).copy()
-    pcm = single_fragment_pcm(waveform, sovits.sample_rate, fragment_interval)
+    pcm = single_fragment_pcm(waveform, rate, fragment_interval)
     finished = time.perf_counter()
     inference_seconds = (request.timings["condition_seconds"] + request.timings["semantic_seconds"]
                          + finished - start)
-    return SpeechResult(sovits.sample_rate, pcm, waveform, target, request.generation, {
+    return SpeechResult(rate, pcm, waveform, target, request.generation, {
         **request.timings,
         "acoustic_seconds": acoustic_done - start,
         "output_copy_pcm_seconds": finished - acoustic_done,
@@ -222,7 +227,7 @@ def synthesize_prepared(prepared: PreparedText, reference: PreparedReference, *,
                         early_stop_num, top_k=15, top_p=1.0, temperature=1.0,
                         repetition_penalty=1.35, speed=1.0, noise_scale=0.5,
                         fragment_interval=0.3, rng=None, semantic_random_draw=None, acoustic_noise=None,
-                        release_gpt_state=False, cancel_requested=None):
+                        release_gpt_state=False, cancel_requested=None, sample_steps=None, cfg_rate=None):
     """Compose both phases when the caller owns both loaded models.
 
     NumPy's RNG is not seed-equivalent to Torch. Explicit draws/noise support
@@ -239,7 +244,7 @@ def synthesize_prepared(prepared: PreparedText, reference: PreparedReference, *,
     )
     return synthesize_acoustic(request, sovits=sovits, speed=speed, noise_scale=noise_scale,
                                fragment_interval=fragment_interval, acoustic_noise=acoustic_noise,
-                               cancel_requested=cancel_requested)
+                               cancel_requested=cancel_requested, sample_steps=sample_steps, cfg_rate=cfg_rate)
 
 
 def synthesize(text, language, reference: PreparedReference, *, frontend, gpt, sovits, **parameters):

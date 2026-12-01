@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Export a checkpoint-derived V2Pro/V2ProPlus prepared decoder to ONNX.
+"""Export VITS decoders or the V5 condition encoder, estimator and vocoder to ONNX.
 
 PyTorch and the explicitly selected official source tree are conversion-only
 dependencies. The resulting package needs ONNX Runtime, NumPy, prepared
-reference conditions, and explicit noise; it never imports the source tree.
+reference conditions and the family-specific synthesis driver.
 """
 
 from __future__ import annotations
@@ -30,10 +30,10 @@ from torch.nn import functional as F
 
 # Exporters are also executed directly by the isolated preparation interpreter.
 if __package__:
-    from .sovits_checkpoint import load_checkpoint
+    from .sovits_checkpoint import load_checkpoint, load_v5_vocoder
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from sovits_checkpoint import load_checkpoint
+    from sovits_checkpoint import load_checkpoint, load_v5_vocoder
 
 
 sys.dont_write_bytecode = True
@@ -140,14 +140,23 @@ def compare(actual, expected, *, atol=1e-5, rtol=1e-4):
             "rmse": float(np.sqrt(np.mean(error * error))), "atol": atol, "rtol": rtol}
 
 
-def export(checkpoint, source, output, *, validation_cases=((1, 1), (2, 2), (7, 11), (19, 29))):
+def export(checkpoint, source, output, *, v5_base=None, v5_vocoder=None, v5_precision="fp32",
+           validation_cases=((1, 1), (2, 2), (7, 11), (19, 29))):
     import onnx
     import onnxruntime as ort
 
     output = Path(output).resolve()
+    loaded = load_checkpoint(checkpoint, source, v5_base=v5_base)
+    if loaded.model_config["version"] in ("v5turbo", "v5dev"):
+        if __package__:
+            from .export_v5_onnx import export as export_v5
+        else:
+            from export_v5_onnx import export as export_v5
+        return export_v5(loaded, load_v5_vocoder(checkpoint, source, v5_vocoder), output,
+                         checkpoint=checkpoint, source=source, precision=v5_precision)
     output.mkdir(parents=True, exist_ok=False)
     checkpoint_hash = sha256(checkpoint)
-    model, source_config, model_config, missing = load_official(checkpoint, source)
+    model, source_config, model_config, missing = loaded.model, loaded.config, loaded.model_config, loaded.missing_keys
     git_commit = source_revision(source)
     commit = "source-sha256:" + sha256(Path(source) / "GPT_SoVITS/TTS_infer_pack/TTS.py")
     source_hashes = {name: sha256(Path(source) / name) for name in SOURCE_FILES}
@@ -224,6 +233,7 @@ def export(checkpoint, source, output, *, validation_cases=((1, 1), (2, 2), (7, 
     graphs = {name: {"file": file, "sha256": sha256(output / file), "bytes": (output / file).stat().st_size}
               for name, file in (("decode", "acoustic.onnx"), ("diagnostic", "acoustic-debug.onnx"))}
     manifest = {
+        "family": "vits", "variant": model_config["version"], "reference_format": "sakuratts-prepared-reference-v1",
         "format": "sakuratts-sovits-onnx-v1", "dtype": "float32",
         "created_at_utc": datetime.now(timezone.utc).isoformat(),
         "architecture": "gpt-sovits-prepared-nonstreaming-decode",
@@ -269,9 +279,13 @@ def main():
     parser.add_argument("--checkpoint", required=True, type=Path)
     parser.add_argument("--official-source", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--v5-base", type=Path)
+    parser.add_argument("--v5-vocoder", type=Path)
+    parser.add_argument("--v5-precision", choices=("fp32", "fp16"), default="fp32")
     args = parser.parse_args()
     torch.set_num_threads(4)
-    print(json.dumps(export(args.checkpoint.resolve(), args.official_source.resolve(), args.output), indent=2))
+    print(json.dumps(export(args.checkpoint.resolve(), args.official_source.resolve(), args.output, v5_base=args.v5_base,
+                            v5_vocoder=args.v5_vocoder, v5_precision=args.v5_precision), indent=2))
 
 
 if __name__ == "__main__":

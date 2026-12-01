@@ -1,11 +1,12 @@
 # 整合包辅助资源
 
-整合包不包含角色发声权重和参考音频。准备组件使用以下公共分析模型，包内保存上游声明。
+整合包不包含角色发声权重和参考音频。准备组件使用以下公共模型，包内保存上游声明。
 
 | 资源 | 使用来源与原始项目 | 许可材料 |
 |---|---|---|
 | chinese-hubert-base | GPT-SoVITS 模型仓库提供的权重；原始项目为 TencentGameMate/chinese-hubert-base | GPT-SoVITS 模型卡声明 MIT；原始模型卡声明 MIT，见 `HuBERT-model-card.md` |
 | ERes2NetV2 w24s4ep4 | GPT-SoVITS 模型仓库提供的权重；原始项目为 iic/speech_eres2netv2w24s4ep4_sv_zh-cn_16k-common | 分发模型卡声明 MIT；原始模型卡声明 Apache License 2.0，保留 `ERes2NetV2-model-card.md` 和 `Apache-2.0.txt` |
+| V5 Vocoder | GPT-SoVITS 分发的 V5 公共 HiFi-GAN 权重 | 分发模型卡声明 MIT，见 `GPT-SoVITS-model-card.md` |
 | fastText lid.176.bin | Facebook AI Research 语言识别模型 | CC-BY-SA 3.0，原始署名与许可位于准备组件 `licenses/` |
 
 使用文件的版本和来源地址见 `runtime/preparation/auxiliary-model-sources.json`。GPT-SoVITS 的转换权重与原始项目文件尺寸不同，不能将原始文件摘要作为分发文件身份。原始作者与上游分发者的声明均保留，不把整个整合包统一标为 MIT。

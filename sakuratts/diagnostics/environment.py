@@ -44,7 +44,7 @@ def doctor(*, japanese=False, cuda=False, nvidia=False, config=None, backend=Non
     descriptions = {"cuda": "CuPy CUDA GPT + ONNX Runtime CUDA SoVITS",
                     "cpu": "ONNX Runtime CPU INT8 GPT + CPU FP32 SoVITS",
                     "directml": "DirectML FP16 GPT with GPU KV cache + full FP16 acoustic graph",
-                    "mlx": "Experimental native V2Pro/V2ProPlus: CPU FP64 GPT prefill, Metal FP32 decode; CPU FP32 acoustic encoder, Metal FP32 flow/decoder"}
+                    "mlx": "Native V2Pro/V2ProPlus and V5 Turbo/Dev. GPT uses CPU FP64 prefill and Metal FP32 decode. V5 acoustics use Metal FP32."}
     report = {
         "python": {"version": platform.python_version(), "executable": sys.executable},
         "platform": {"system": platform.system(), "machine": platform.machine()},
@@ -106,7 +106,7 @@ def doctor(*, japanese=False, cuda=False, nvidia=False, config=None, backend=Non
         report["synthesis"]["platform_supported"] = (
             platform.system() == "Darwin" and platform.machine().lower() in ("arm64", "aarch64"))
         report["synthesis"]["limitations"] = (
-            "Native V2Pro/V2ProPlus with FP32; FP16 is not supported")
+            "Native V2Pro/V2ProPlus and V5 Turbo/Dev use FP32 acoustic weights")
         try:
             from sakuratts.backends.mlx.engine import _load_mlx
             _load_mlx()

@@ -7,7 +7,8 @@ import time
 
 import numpy as np
 
-from ..module.reference_condition import PreparedReference
+from ..module.reference_condition import JointReferenceCache, PreparedReference
+from ..model import CFM_MLX, CFM_ONNX, V5_VARIANTS, cfm_parameters
 from .synthesis import prepare_text_request, generate_prepared_semantic, synthesize_acoustic
 from ..runtime.logging import log_text, set_stage
 
@@ -28,7 +29,13 @@ class InferenceRuntime:
                          for key in ("gpt", "sovits", "frontend")}
         self.manifests = {key: json.loads((path / "manifest.json").read_text(encoding="utf-8"))
                           for key, path in self.packages.items()}
+        acoustic = self.manifests["sovits"]
+        if acoustic.get("family") == "cfm" or acoustic.get("format") in (CFM_MLX, CFM_ONNX):
+            expected = CFM_MLX if self.name == "mlx" else CFM_ONNX
+            if acoustic.get("format") != expected or acoustic.get("family") != "cfm" or acoustic.get("variant") not in V5_VARIANTS:
+                raise ValueError(f"V5 on {self.name} requires a {expected} package for Turbo or Dev")
         self._validate_acoustic_package()
+        self.joint_reference_cache = JointReferenceCache() if acoustic.get("family") == "cfm" else None
         self.references = {}
         for name, path in (self.config.get("references", {}) if load_references else {}).items():
             self.references[name] = PreparedReference.load(root / path)
@@ -63,6 +70,20 @@ class InferenceRuntime:
             self.sovits.close()
             self.sovits = None
 
+    def verify_switch(self):
+        """Exercise lazy loaders before committing a new model pair."""
+        if self.policy == "staged":
+            self._load_gpt()
+            self.gpt.close()
+            self.gpt = None
+            self._load_sovits()
+        if self.acoustic_session_policy == "staged":
+            verify = getattr(self.sovits, "verify_stages", None)
+            if verify:
+                verify()
+        if self.policy == "staged":
+            self.unload()
+
     def close(self):
         self.unload()
         self.frontend_runtime.close()
@@ -70,7 +91,7 @@ class InferenceRuntime:
     def synthesize(self, text, *, reference=None, seed=1234, language="ja", split_method="cut0",
                    top_k=15, top_p=1., temperature=1., repetition_penalty=1.35, early_stop_num=2700,
                    cancel_requested=None, random_inputs=None, fragment_interval=0.3,
-                   on_fragment=None, collect_audio=True, split_bucket=False):
+                   on_fragment=None, collect_audio=True, split_bucket=False, sample_steps=None, cfg_rate=None):
         if self.busy:
             raise RuntimeError("This engine already has an active request")
         if not collect_audio and on_fragment is None:
@@ -94,6 +115,11 @@ class InferenceRuntime:
             if reference not in self.references:
                 raise ValueError(f"Unknown reference {reference!r}; available: {list(self.references)}")
             ref = self.references[reference]
+        acoustic = self.manifests.get("sovits", {})
+        variant = acoustic.get("variant")
+        params = cfm_parameters(variant, sample_steps, cfg_rate) if variant in V5_VARIANTS else {}
+        if variant in V5_VARIANTS and ref.reference_phones is None:
+            raise ValueError("V5 synthesis requires the reference transcript and its phones")
         self.busy = True
         started = time.perf_counter()
         parts, fragments = [], []
@@ -141,7 +167,8 @@ class InferenceRuntime:
                 logger.debug("合成音频 | 分句 %d/%d | %d 个有效语义 Token", index + 1,
                             len(request.fragments), semantic.generation.semantic.shape[-1])
                 actual = synthesize_acoustic(semantic,sovits=self.sovits,cancel_requested=cancel_requested,
-                    fragment_interval=fragment_interval,
+                    fragment_interval=fragment_interval, **params,
+                    **({"joint_cache": self.joint_reference_cache} if params else {}),
                     acoustic_noise=None if random_inputs is None else random_inputs[index]["noise"])
                 logger.debug("分句音频完成 | %.3f s | 音频 %.2f s | 采样率 %d Hz",
                             actual.timings["acoustic_seconds"], actual.pcm.size / actual.sample_rate,
@@ -175,7 +202,8 @@ class InferenceRuntime:
                     "language":language,"split_method":split_method,"split_bucket":bucketed,
                     "top_k":top_k,"top_p":top_p,
                     "temperature":temperature,"repetition_penalty":repetition_penalty,
-                    "early_stop_num":early_stop_num,"noise_scale":0.5,"speed":1.,"fragment_interval":fragment_interval},
+                    "early_stop_num":early_stop_num,"speed":1.,"fragment_interval":fragment_interval,
+                    **({"noise_temperature":0.875, **params} if params else {"noise_scale":0.5})},
                 "policy":self.policy,"capacity":self.capacity, **self._execution_report(),
                 "request_ms":elapsed*1000,"frontend_ms":request.seconds*1000,
                 "sample_rate":rate,"audio_seconds":duration,"pcm_seconds":pcm_samples/rate,
@@ -183,6 +211,7 @@ class InferenceRuntime:
                 "timing_scope":"Original text through complete PCM, including missing model loads, transfers and sampling; file output separate",
                 "precision": f"GPT {self.gpt_precision.upper()}, acoustic {self.acoustic_precision.upper()}; FP16 paths are experimental; public logits and acoustic I/O remain FP32",
                 "gpt_precision":self.gpt_precision,"acoustic_precision":self.acoustic_precision,
+                "acoustic_family": acoustic.get("family", "vits"),
                 "acoustic_arena_shrink":self.acoustic_arena_shrink,
                 "acoustic_chunk_frames":self.acoustic_chunk_frames,
                 "acoustic_session_policy":self.acoustic_session_policy,
@@ -190,6 +219,9 @@ class InferenceRuntime:
                 "frontend_profile":self.frontend_runtime.profile,
                 "random_inputs":"fresh" if random_inputs is None else "explicit replay of draws and acoustic noise",
                 "quality":{"human_listening":"not_run","asr":"not_run"}}
+            if params:
+                report.update(variant=variant, precision=f"GPT {self.gpt_precision.upper()}, "
+                    f"V5 condition encoder, DiT and vocoder {self.acoustic_precision.upper()}")
             return pcm,report
         except BaseException as error:
             cleanup = []

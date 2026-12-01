@@ -16,8 +16,14 @@ Windows 路径采用 CuPy CUDA GPT 与 ORT CUDA 声学执行。GPT 复用模型�
 
 计算库承担矩阵乘法、卷积等通用运算；专用内核依据实际性能分析引入。文本规则、模型行为、随机数消耗和资源所有权按[推理契约](../specs/inference-contract.md)验证。
 
+## V5 声学家族
+
+V5 Turbo / Dev 复用现有 GPT、文本前端、Engine 和 prepare 入口。声学包分为 VITS 与 CFM 两个家族。VITS 从语义 token 生成 latent 并解码波形。CFM 先编码条件，再用同一 DiT 多步积分，最后从 mel 生成 48 kHz 波形。三阶段独立保存使低内存档可以及时释放各段权重。CUDA 将整片段的分窗和积分放在私有 ORT 进程内，每步只需进程内调用。
+
+V5 的参考条件分开缓存。HuBERT 语义、风格向量和 mel 可跨转写复用，参考条件编码依赖真实 phones 和所选声学权重。独立 V5 Vocoder 由 Turbo、Dev 和各角色共用，随完整准备组件提供。配置可覆盖该资源。模型变体、产物和各档位行为见[模型格式](../model-format.md)与[推理档位](../inference-profiles.md)。
+
 ## 代价
 
 项目需要维护转换器、权重映射和运行库分发。独立进程增加启动、通信和主存成本；卸载资源则增加下一句加载时间。这些成本计入完整请求与部署测量，性能和质量证据见[兼容矩阵](../specs/compatibility-matrix.md)。
 
-MLX 保留为研究实现。C++、TensorRT、量化等初始候选尚未成为公共运行后端；初始讨论、未采用方案及复审条件保存在[原始方案记录](https://github.com/Rvosy/SakuraTTS/blob/main/research/notes/native-gpu-runtime-proposal-20260919.md)。
+Apple silicon 提供原生 MLX 后端。初始讨论、未采用方案及复审条件保存在[原始方案记录](https://github.com/Rvosy/SakuraTTS/blob/main/research/notes/native-gpu-runtime-proposal-20260919.md)。

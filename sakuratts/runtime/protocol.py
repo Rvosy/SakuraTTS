@@ -39,7 +39,7 @@ def read_message(stream):
     arrays = {}
     for name,spec in header.pop("arrays").items():
         dtype = np.dtype(spec["dtype"])
-        if dtype not in (np.dtype("float32"),np.dtype("int64")):
+        if dtype not in (np.dtype("float32"), np.dtype("float16"), np.dtype("int64")):
             raise ValueError("Unsupported acoustic transport dtype")
         shape = tuple(spec["shape"])
         if any(not isinstance(v,int) or v<0 for v in shape):

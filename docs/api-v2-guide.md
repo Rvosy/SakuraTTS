@@ -141,12 +141,13 @@ with urlopen("http://127.0.0.1:9880/tts?" + urlencode(params)) as response:
 | `fragment_interval` | `0.3` | 每片尾部的静音秒数，必须 ≥ 0 |
 | `media_type` | `"wav"` | 支持 `wav` / `raw`；`ogg` / `aac` 需 FFmpeg 分别提供 `libvorbis` / `aac` 编码器 |
 | `streaming_mode` | `false` | `0` / `false` 返回完整音频；`1` / `true` 按句返回；`2` / `3` 返回 400 |
-| `sample_steps` | `32` | 保留字段；当前 V2ProPlus 模型不使用它 |
+| `sample_steps` | 随模型 | V5 Turbo 默认 4 步，Dev 默认 32 步，可显式传正整数 |
+| `cfg_rate` | 随模型 | V5 Turbo 默认 0，Dev 默认 1.30，显式传 0 可关闭 CFG |
 | `super_sampling` | `false` | 超采样未实现，`true` 返回 400 |
 | `overlap_length` | `2` | 保留字段；当前模式 0 / 1 不使用它 |
 | `min_chunk_length` | `16` | 保留字段；当前模式 0 / 1 不使用它 |
 
-`batch_threshold`、`sample_steps`、`overlap_length` 和 `min_chunk_length` 可随原版请求一起传入，但修改它们不会启用新的能力。表外字段会被忽略。
+`batch_threshold`、`overlap_length` 和 `min_chunk_length` 可随原版请求一起传入，但修改它们不会启用新的能力。表外字段会被忽略。
 
 `speed_factor=0.9` 轻微放慢，整段时长约为原来的 `1/0.9`。调速使用 FFmpeg 的 [atempo](https://ffmpeg.org/ffmpeg-filters.html#atempo)，在模型生成后处理整段音频，包括片尾静音。超过 `2` 倍时分级处理。`1` 保留原始 PCM。完整响应的 `X-SakuraTTS-Speed-Factor` 标明倍率，`X-SakuraTTS-Audio-Seconds` 是调整后的时长。缺少 FFmpeg、超出倍率范围或请求流式调速时，在推理和唤醒前返回 400。
 

@@ -106,7 +106,7 @@ jobs:
         shell: bash
         run: |
           python -m build --wheel --outdir "$WORK/wheel"
-          python -m pip download --only-binary=:all: --no-deps threadpoolctl==3.6.0 --dest "$WORK/threadpoolctl"
+          python -m pip download --only-binary=:all: --no-deps threadpoolctl==3.6.0 resampy==0.4.3 --dest "$WORK/preparation-wheels"
           if [[ '${{ runner.os }}' == Windows ]]; then platform=win_amd64; version=3.12; else platform=macosx_14_0_arm64; version=3.11; fi
           extras=(english)
           recipe=()
@@ -123,7 +123,8 @@ jobs:
           fi
           if [[ '${{ runner.os }}' == Windows ]]; then ffmpeg="$WORK/ffmpeg/ffmpeg.exe"; else ffmpeg="$WORK/ffmpeg/ffmpeg"; fi
           python scripts/rebuild_portable.py --bundle "$WORK/base/bundle" --wheel "$WORK"/wheel/*.whl \
-            --threadpoolctl-wheel "$WORK"/threadpoolctl/*.whl \
+            --official-source "$WORK/base/GPT-SoVITS-6d51ffce" --v5-vocoder "$WORK/base/vocoder.pth" \
+            --threadpoolctl-wheel "$WORK"/preparation-wheels/threadpoolctl-*.whl --resampy-wheel "$WORK"/preparation-wheels/resampy-*.whl \
             --language-dependencies "$WORK/language-dependencies" --english-resources "$WORK/base/english" "${recipe[@]}" \
             --ffmpeg "$ffmpeg" --ffmpeg-source "$WORK/ffmpeg-7.1.2.tar.xz" \
             --output "$WORK/SakuraTTS-${{ matrix.target }}"

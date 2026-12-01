@@ -7,6 +7,7 @@ import json
 import logging
 from pathlib import Path
 
+from ..model import V5_VARIANTS
 from ..module.reference_condition import PreparedReference, sha256_file
 from ..text.profiles import language_profile
 
@@ -33,6 +34,14 @@ class ReferenceCache:
         self.identity = {kind + "_checkpoint_sha256": runtime.manifests[kind]["source"]["checkpoint_sha256"]
                          for kind in ("gpt", "sovits")}
         self.identity["official_commit"] = runtime.manifests["gpt"]["source"]["official_commit"]
+        acoustic = runtime.manifests["sovits"]
+        self.cfm = acoustic.get("variant") in V5_VARIANTS
+        if self.cfm:
+            if "base_checkpoint_sha256" in acoustic["source"]:
+                self.identity["base_checkpoint_sha256"] = acoustic["source"]["base_checkpoint_sha256"]
+            package_id = sha256_file(runtime.packages["sovits"] / "manifest.json")
+            runtime.joint_reference_cache.directory = (Path(settings.get("cache_dir", ".cache/sakuratts"))
+                / "reference-features" / runtime.name / package_id)
         self.paths = [] if settings.get("cnhubert") else [engine.model.path.parent / path
                       for path in engine.model.runtime_config.get("references", {}).values()]
 
@@ -47,11 +56,12 @@ class ReferenceCache:
         directories = []
         if self.settings.get("official_source") and not bundled_preparation:
             source = Path(self.settings["official_source"]) / "GPT_SoVITS"
-            directories = [("hubert", Path(self.settings.get("cnhubert", source / "pretrained_models/chinese-hubert-base"))),
-                           ("speaker", source / "eres2net")]
-            speaker = source / "pretrained_models/sv/pretrained_eres2netv2w24s4ep4.ckpt"
-            if speaker.is_file():
-                resources[str(speaker.relative_to(source))] = sha256_file(speaker)
+            directories = [("hubert", Path(self.settings.get("cnhubert", source / "pretrained_models/chinese-hubert-base")))]
+            if not self.cfm:
+                directories.append(("speaker", source / "eres2net"))
+                speaker = source / "pretrained_models/sv/pretrained_eres2netv2w24s4ep4.ckpt"
+                if speaker.is_file():
+                    resources[str(speaker.relative_to(source))] = sha256_file(speaker)
         elif self.settings.get("cnhubert"):
             directories = [("hubert", Path(self.settings["cnhubert"]))]
         for prefix, directory in directories:
@@ -103,9 +113,11 @@ class ReferenceCache:
                 logger.info("正在提取参考音频特征  %s", audio_path.name)
                 logger.debug("Preparing reference audio: %s", audio_path)
                 prepare_reference(gpt=self.settings["gpt_checkpoint"], sovits=self.settings["sovits_checkpoint"],
-                    audio=audio_path, text="参考音声。", frontend=self.engine._runtime.packages["frontend"],
+                    audio=audio_path, text=None if self.cfm else "参考音声。",
+                    frontend=self.engine._runtime.packages["frontend"],
                     official_source=self.settings["official_source"], python=self.settings["python"], output=path,
-                    cnhubert=self.settings.get("cnhubert"), runner=self.preparer.run)
+                    cnhubert=self.settings.get("cnhubert"), runner=self.preparer.run,
+                    v5_base=self.settings.get("v5_base"))
             base = PreparedReference.load(path)
         self.audio_cache[audio_hash] = base
         if len(self.audio_cache) > 8:

@@ -33,11 +33,11 @@ SakuraTTS-Windows/
   bundle-manifest.json      版本、文件哈希与共享库清单
 ```
 
-发声模型全部排除：开发机角色、GPT/SoVITS 官方底模、转换结果、参考音频、参考条件、生成音频和个人配置均不进入整合包。“模型包”是用户明确选择的 GPT 语义模型与 SoVITS 声学模型转换后的部署目录，可来自官方底模或用户微调权重，不是 Python/CUDA 运行环境。
+用户提供 GPT 和 SoVITS 权重。角色模型、转换结果、参考音频和个人配置由用户保存在安装目录或外部目录。“模型包”是用户明确选择的 GPT 语义模型与 SoVITS 声学模型转换后的部署目录，可来自官方底模或用户微调权重，不是 Python/CUDA 运行环境。
 
-完整包的 `runtime/preparation/` 携带 HuBERT、Pro 说话人编码器、语言识别模型、日文字典、离线英语资源和必要的原版源码。用户不需要配置内部解释器或源码路径。精简包省略该目录，支持已有转换模型和预先准备的参考条件；尝试转换原始权重或处理新参考时，会提示缺少准备组件。
+完整包的 `runtime/preparation/` 携带 V5 公共 Vocoder（57,761,163 字节）、HuBERT、Pro 说话人编码器、语言识别模型、日文字典、离线英语资源和必要的原版源码。用户不需要配置内部解释器或源码路径。精简包省略该目录，支持已有转换模型和预先准备的参考条件；尝试转换原始权重或处理新参考时，会提示缺少准备组件。
 
-NVIDIA 默认使用 FP32。通过 YAML 导入原始权重时，服务会按所选档位准备或复用缓存。使用已有部署包时，FP16 档需要匹配的 FP16 chunk256 声学资源。极限档用于 CLI、Python 或 managed HTTP，FP16 听感验收仍待完成。[推理档位](inference-profiles.md)
+NVIDIA 默认使用 FP32。通过 YAML 导入原始权重时，服务会按所选档位准备或复用缓存。使用已有部署包时，VITS 的 FP16 档需要匹配的 FP16 chunk256 声学资源，V5 需要 FP16 三图包。极限档用于 CLI、Python 或 managed HTTP，FP16 听感验收仍待完成。[推理档位](inference-profiles.md)
 
 ## 首次使用完整包
 
@@ -46,7 +46,7 @@ NVIDIA 默认使用 FP32。通过 YAML 导入原始权重时，服务会按所�
 3. 双击 `start-server.bat`。启动窗口显示实际配置路径，首次转换还会显示前端准备和权重转换进度。默认模式加载成功后显示“模型已加载”。看到“API 已启动”后，可通过 `/health` 查看 `model_loaded`。
 4. 按 [API V2 使用说明](api-v2-guide.md)提交 `/tts` 请求。首次使用新参考录音时会编码并缓存参考条件。合成过程中，终端会显示文本特征提取、GPT 采样及 SoVITS 合成。
 
-整合包自动转换用户选定的 V2ProPlus 权重。日英包支持日文和英文，中日英包另支持普通话。缺少启动配置时服务仍可接收状态查询，`/health` 会返回 `model_loaded: false`。
+整合包自动识别 V2Pro、V2ProPlus、V5 Turbo 和 V5 Dev。V5 全量 S2 可直接搭配 GPT 转换。V5 LoRA 还需要对应变体的底模，可放在 LoRA 同目录，或在 YAML 的 `sakuratts.v5_base` 中指定。日英包支持日文和英文，中日英包另支持普通话。缺少启动配置时服务仍可接收状态查询，`/health` 会返回 `model_loaded: false`。
 
 后台应用可加 `--runtime-mode managed`。首次转换也计入唤醒等待，慢机器可显式设置 `--wake-timeout-seconds 900`；普通重启命中缓存后不需要再次导出。第一次处理参考的时间也包含在请求时限内。准备默认使用 CPU FP32，主推理默认模式和精度不变。
 
@@ -61,10 +61,11 @@ NVIDIA 默认使用 FP32。通过 YAML 导入原始权重时，服务会按所�
 | 官方发声底模 | V2ProPlus 配置中的 `s1v3.ckpt` 与 `v2Pro/s2Gv2ProPlus.pth`，分别负责语义生成和声学生成 | 另行准备与转换，按具体权重验证 |
 | 用户微调模型 | 用户自己的 GPT `.ckpt`、SoVITS `.pth`，以及转换后的推理图和权重 | 用户自行导入，不进入发行清单 |
 | 公共辅助模型与字典 | HuBERT 用于参考音频特征，Pro 系列的说话人编码器；中文 BERT、G2PW 用于中文链路；语言识别模型和日文字典用于前端 | 按已支持功能建立版本、来源、哈希和许可清单，独立获取；当前日文路径不因上游包含中文模型就全部捆绑 |
+| V5 公共 Vocoder | 所有 V5 声线共用的 48 kHz HiFi-GAN | 随完整准备组件分发，`preparation.json` 的 `v5_vocoder` 给出相对路径 |
 | 个人参考与缓存 | 参考录音、转写、提取出的语义与音色条件、已生成音频 | 不分发；在用户设备上显式选择并生成 |
 | 训练与数据处理资源 | 训练用判别器、ASR、UVR 人声分离等 | 不属于推理整合包的默认范围 |
 
-底模与微调模型不是每次都必须同时加载的两层。当前转换器读取用户明确选择的 GPT、SoVITS 检查点，并检查其中的结构与权重；是否需要额外基础权重取决于具体模型格式。当前支持范围不据此扩展到所有增量或 LoRA 模型。
+完整包自动发现 `runtime/preparation/official/GPT_SoVITS/pretrained_models/gsv-v5-pretrained/vocoder.pth`。显式设置 `sakuratts.v5_vocoder` 可以改用自己的 Vocoder 文件。已有支持 V5 的准备源码但旧组件缺少这个文件时，同一设置可补齐资源。
 
 ## 离线构建
 

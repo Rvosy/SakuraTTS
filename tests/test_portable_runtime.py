@@ -175,6 +175,18 @@ class PortableRuntimeTests(unittest.TestCase):
             self.assertEqual(result["sovits_checkpoint"], "D:/Models/chosen.pth")
             self.assertEqual(result["cnhubert"], "D:/Models/custom-hubert")
 
+    def test_v5_vocoder_marker_and_explicit_override(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        preparation, marker = self.preparation_bundle(root)
+        self.enterContext(patch.dict(os.environ, SAKURATTS_BUNDLE_ROOT=str(root)))
+        self.assertNotIn("v5_vocoder", preparation_settings({}))
+        relative = "official/vocoder.pth"
+        (preparation / "preparation.json").write_text(json.dumps(dict(marker, v5_vocoder=relative)))
+        self.assertNotIn("v5_vocoder", preparation_settings({}))
+        (preparation / relative).touch()
+        self.assertEqual(preparation_settings({})["v5_vocoder"], str(preparation / relative))
+        self.assertEqual(preparation_settings({"v5_vocoder": "mine.pth"})["v5_vocoder"], "mine.pth")
+
     def test_plugin_cache_stays_outside_replaced_bundle(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary).resolve() / "version-one"

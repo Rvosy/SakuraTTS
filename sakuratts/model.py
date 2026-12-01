@@ -7,6 +7,21 @@ from pathlib import Path
 
 FORMAT = "sakuratts-model-v1"
 LEGACY_FORMAT = "sakuratts-windows-config-v1"
+V5_VARIANTS = ("v5turbo", "v5dev")
+CFM_ONNX = "sakuratts-cfm-onnx-v1"
+CFM_MLX = "sakuratts-cfm-mlx-v1"
+
+
+def cfm_parameters(variant, sample_steps=None, cfg_rate=None):
+    """Resolve omitted request parameters against the active acoustic weights."""
+    import math
+    steps = (4 if variant == "v5turbo" else 32) if sample_steps is None else sample_steps
+    cfg = (1.30 if variant == "v5dev" else 0.) if cfg_rate is None else cfg_rate
+    if type(steps) is not int or steps < 1:
+        raise ValueError("sample_steps must be a positive integer")
+    if not math.isfinite(cfg):
+        raise ValueError("cfg_rate must be finite")
+    return {"sample_steps": steps, "cfg_rate": cfg}
 
 
 @dataclass(frozen=True)

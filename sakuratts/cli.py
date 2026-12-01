@@ -99,18 +99,22 @@ def command_parser():
         if command == "benchmark":
             entry.add_argument("--repeats", type=int, default=3)
         if command == "tts":
+            entry.add_argument("--sample-steps", type=int, help="V5 Euler steps (defaults to the model variant)")
+            entry.add_argument("--cfg-rate", type=float, help="V5 guidance strength")
             from .TTS_infer_pack.text_segmentation_method import get_method_names
             entry.add_argument("--split-method", choices=get_method_names(),
                                default="cut0", help="Text splitting method; cut5 splits at punctuation")
-    conversion = subparsers.add_parser("convert", help="Convert V2ProPlus checkpoints or package prepared resources")
+    conversion = subparsers.add_parser("convert", help="Convert GPT and acoustic checkpoints or package prepared resources")
     conversion.add_argument("--config", type=Path, help="Package an existing prepared runtime.json")
-    for name in ("gpt", "sovits", "reference", "official-source", "python", "acoustic-python", "frontend-python", "language-model"):
+    for name in ("gpt", "sovits", "reference", "official-source", "python", "acoustic-python", "frontend-python",
+                 "language-model", "v5-base", "v5-vocoder"):
         conversion.add_argument("--" + name, type=Path)
     from .backends import SUPPORTED_BACKENDS
     conversion.add_argument("--backend", choices=SUPPORTED_BACKENDS,
                             help="Prepare execution resources for this backend; defaults to cuda")
     conversion.add_argument("--experimental", type=Path,
                             help="JSON runtime options; DirectML preparation uses capacity and device_id")
+    conversion.add_argument("--profile", help="Prepare weights for this backend preset")
     conversion.add_argument("--reference-text")
     conversion.add_argument("--reference-language", choices=SUPPORTED_LANGUAGE_MODES,
                             help="Language of the reference transcript (default: ja)")
@@ -138,7 +142,7 @@ def main(argv=None):
         modes = [mode for language in languages for mode in LANGUAGE_PROFILES[language].modes]
         print(json.dumps({"backends": available_backends(), "languages": languages,
             "profiles": available_profiles(),
-            "experimental_backends": {"mlx": "Apple silicon; native V2Pro/V2ProPlus FP32 with conversion and HTTP; FP16 is not implemented"},
+            "experimental_backends": {"mlx": "Apple silicon, native FP32 V2Pro/V2ProPlus and V5 Turbo/Dev"},
             "language_modes": [*modes, "auto"],
             "scope": "Implemented components; driver availability and model compatibility are checked when loading."}))
         return 0
@@ -180,18 +184,26 @@ def run_product_command(args):
                args.reference_language, args.official_source)
         if args.config:
             if any(raw) or any((args.python, args.acoustic_python, args.frontend_python, args.language_model,
-                               args.backend, args.experimental)):
+                               args.backend, args.experimental, args.profile, args.v5_base, args.v5_vocoder)):
                 raise ValueError("--config cannot be combined with raw conversion options")
             model = package_model(args.config, args.output, name=args.name)
         else:
-            if not all((args.gpt, args.sovits, args.official_source)):
+            from .runtime.portable import preparation_settings
+            bundled = preparation_settings({})
+            official_source = args.official_source or bundled.get("official_source")
+            if not all((args.gpt, args.sovits, official_source)):
                 raise ValueError("Provide --config, or --gpt, --sovits and --official-source")
+            from .profiles import resolve_profile
+            backend = args.backend or "cuda"
+            _, experimental = resolve_profile(backend, args.profile, experimental)
             model = convert(gpt=args.gpt, sovits=args.sovits, reference=args.reference,
                 reference_text=args.reference_text, reference_language=args.reference_language or "ja",
-                official_source=args.official_source,
-                output=args.output, name=args.name, python=args.python,
-                acoustic_python=args.acoustic_python, frontend_python=args.frontend_python,
-                language_model=args.language_model, backend=args.backend or "cuda", experimental=experimental)
+                official_source=official_source,
+                output=args.output, name=args.name, python=args.python or bundled.get("python"),
+                acoustic_python=args.acoustic_python or bundled.get("acoustic_python"),
+                frontend_python=args.frontend_python or bundled.get("frontend_python"),
+                language_model=args.language_model or bundled.get("language_model"), backend=backend, experimental=experimental,
+                v5_base=args.v5_base, v5_vocoder=args.v5_vocoder or bundled.get("v5_vocoder"))
         print(json.dumps({"model": str(model.path), **model.info()}, ensure_ascii=False))
         return 0
     if args.command == "serve":
@@ -219,7 +231,8 @@ def run_product_command(args):
         options["profile"] = args.profile
     with Engine.load(args.model, experimental=experimental, **options) as engine:
         audio = engine.synthesize(args.text, reference=args.reference, seed=args.seed,
-                                  split_method=args.split_method, language=args.language)
+                                  split_method=args.split_method, language=args.language,
+                                  sample_steps=args.sample_steps, cfg_rate=args.cfg_rate)
         audio.save(output)
         with record.open("x", encoding="utf-8") as stream:
             json.dump(audio.report, stream, ensure_ascii=False, indent=2)

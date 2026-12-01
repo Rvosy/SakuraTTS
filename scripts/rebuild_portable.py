@@ -8,7 +8,7 @@ import tomllib
 import zipfile
 
 import build_portable as builder
-from build_preparation import patch_i18n
+from build_preparation import MARKER, V5_VOCODER, add_official_code, patch_i18n
 
 
 def install_language_dependencies(bundle, site, source, project, recipe, release, manifest):
@@ -66,24 +66,44 @@ def install_language_resources(prep, manifest, licenses, source, language):
     licenses['components'][component] = {'notices': [prefix + name for name in notices]}
 
 
-def upgrade_preparation_threadpoolctl(prep, manifest, licenses, wheel):
+def install_preparation_wheel(prep, manifest, licenses, wheel, name, version, expected_digest, site):
     checksum = builder.digest(wheel)
-    if checksum != '43a0b8fd5a2928500110039e43a5eed8480b918967083ea48dc3ab9f13c4a7fb':
-        raise ValueError('Expected the pinned threadpoolctl 3.6.0 wheel (SHA256 mismatch)')
-    old = next(name for name, row in manifest['components'].items() if row.get('name') == 'threadpoolctl')
-    site = old.rsplit(':', 1)[0]
+    if checksum != expected_digest:
+        raise ValueError(f'Expected the pinned {name} {version} wheel (SHA256 mismatch)')
+    owner = site + ':' + name
     with zipfile.ZipFile(wheel) as archive:
         entries = {site + '/' + item.filename: item for item in archive.infolist() if not item.is_dir()}
-        remove_obsolete(prep, manifest['files'], old, entries)
-        for name, item in entries.items():
-            target = prep / name
+        remove_obsolete(prep, manifest['files'], owner, entries)
+        for filename, item in entries.items():
+            target = prep / filename
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(archive.read(item))
-            record(prep, target, manifest['files'], old)
-    component = {'name': 'threadpoolctl', 'version': '3.6.0', 'source': 'wheel', 'wheel_sha256': checksum}
-    manifest['components'][old] = component
-    licenses['components'][old] = {**component, 'notices': [site + '/threadpoolctl-3.6.0.dist-info/' + name
-                                                          for name in ('LICENSE', 'METADATA')]}
+            record(prep, target, manifest['files'], owner)
+    component = {'name': name, 'version': version, 'source': 'wheel', 'wheel_sha256': checksum}
+    manifest['components'][owner] = component
+    licenses['components'][owner] = {**component, 'notices': sorted(
+        filename for filename in entries
+        if '.dist-info/' in filename and Path(filename).name.upper().startswith(('LICENSE', 'COPYING', 'METADATA')))}
+
+
+def install_v5(prep, manifest, licenses, source, vocoder):
+    plan = builder.Plan()
+    add_official_code(plan, source)
+    plan.add(vocoder, MARKER['v5_vocoder'], 'v5-vocoder')
+    for name, row in plan.files.items():
+        path = prep / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(row['source'], path)
+        record(prep, path, manifest['files'], row['component'])
+    marker_path = prep / 'preparation.json'
+    marker = json.loads(marker_path.read_text(encoding='utf-8'))
+    marker['v5_vocoder'] = MARKER['v5_vocoder']
+    builder.write(marker_path, json.dumps(marker, indent=2) + '\n')
+    record(prep, marker_path, manifest['files'], 'generated')
+    manifest['source_sha256'] = builder.digest(source / 'GPT_SoVITS/TTS_infer_pack/TTS.py')
+    manifest.update(shared_v5_vocoder_included=True, synthesis_models_included=True, voice_checkpoints_included=False)
+    licenses['components']['v5-vocoder'] = {'files': [V5_VOCODER],
+        'notices': ['auxiliary-model-sources.json', 'licenses/GPT-SoVITS-model-card.md']}
 
 
 def update_preparation(bundle, bundle_manifest, args, auxiliary_source):
@@ -93,11 +113,18 @@ def update_preparation(bundle, bundle_manifest, args, auxiliary_source):
     manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
     license_path = prep / 'licenses.json'
     licenses = json.loads(license_path.read_text(encoding='utf-8'))
-    upgrade_preparation_threadpoolctl(prep, manifest, licenses, args.threadpoolctl_wheel)
+    controller = next(name for name, row in manifest['components'].items() if row.get('name') == 'threadpoolctl')
+    site = controller.rsplit(':', 1)[0]
+    install_preparation_wheel(prep, manifest, licenses, args.threadpoolctl_wheel, 'threadpoolctl', '3.6.0',
+                              '43a0b8fd5a2928500110039e43a5eed8480b918967083ea48dc3ab9f13c4a7fb', site)
+    install_preparation_wheel(prep, manifest, licenses, args.resampy_wheel, 'resampy', '0.4.3',
+                              'ad2ed64516b140a122d96704e32bc0f92b23f45419e8b8f478e5a05f83edcebd', site)
     install_language_resources(prep, manifest, licenses, args.english_resources, 'english')
     if args.chinese_resources:
         install_language_resources(prep, manifest, licenses, args.chinese_resources, 'chinese')
 
+    install_v5(prep, manifest, licenses, args.official_source, args.v5_vocoder)
+    bundle_manifest.update(shared_v5_vocoder_included=True, synthesis_models_included=True, voice_checkpoints_included=False)
     files = manifest['files']
     path = patch_i18n(prep)
     record(prep, path, files, files[path.relative_to(prep).as_posix()]['component'])
@@ -149,12 +176,14 @@ def record(bundle, path, inventory, component='product-or-generated'):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ('bundle', 'wheel', 'threadpoolctl-wheel', 'english-resources', 'ffmpeg', 'ffmpeg-source', 'output'):
+    for name in ('bundle', 'wheel', 'threadpoolctl-wheel', 'resampy-wheel', 'english-resources', 'ffmpeg', 'ffmpeg-source', 'output'):
         parser.add_argument('--' + name, required=True, type=Path)
     parser.add_argument('--language-dependencies', '--english-dependencies', required=True, type=Path)
     parser.add_argument('--chinese-resources', type=Path)
     parser.add_argument('--recipe', type=Path)
     parser.add_argument('--allow-dirty', action='store_true', help='Build a local candidate from uncommitted source')
+    parser.add_argument('--official-source', required=True, type=Path)
+    parser.add_argument('--v5-vocoder', required=True, type=Path)
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     bundle = args.bundle.resolve()

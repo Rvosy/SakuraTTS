@@ -68,18 +68,39 @@ class ReleaseTests(unittest.TestCase):
                 archive.writestr('threadpoolctl.py', 'new')
                 archive.writestr('threadpoolctl-3.6.0.dist-info/METADATA', 'Name: threadpoolctl\nVersion: 3.6.0\n')
                 archive.writestr('threadpoolctl-3.6.0.dist-info/LICENSE', 'license')
-            args = SimpleNamespace(threadpoolctl_wheel=wheel, english_resources=english, chinese_resources=chinese)
+            from build_preparation import SOURCE_DIRECTORIES, SOURCE_FILES
+            official = root / 'upstream'
+            for name in SOURCE_DIRECTORIES:
+                put(official, name + '/example.py')
+            for name in SOURCE_FILES:
+                put(official, name)
+            put(official, 'GPT_SoVITS/TTS_infer_pack/TTS.py')
+            put(official, 'tools/i18n/i18n.py', I18N_SOURCE)
+            put(prep, 'preparation.json', json.dumps({'format': 'sakuratts-preparation-v1'}))
+            resampy = root / 'resampy.whl'
+            with zipfile.ZipFile(resampy, 'w') as archive:
+                archive.writestr('resampy/data/kaiser_best.npz', 'filter')
+                archive.writestr('resampy-0.4.3.dist-info/LICENSE', 'license')
+            args = SimpleNamespace(threadpoolctl_wheel=wheel, resampy_wheel=resampy, english_resources=english, chinese_resources=chinese,
+                official_source=official, v5_vocoder=put(root, 'vocoder.pth', 'public vocoder'))
             auxiliary = put(root, 'auxiliary-model-sources.json', '{}')
             with self.assertRaisesRegex(ValueError, 'SHA256'):
                 rebuild_portable.update_preparation(root, bundle, args, auxiliary)
             digest = rebuild_portable.builder.digest
             def fixture_digest(path):
+                if path == resampy:
+                    return 'ad2ed64516b140a122d96704e32bc0f92b23f45419e8b8f478e5a05f83edcebd'
                 return ('43a0b8fd5a2928500110039e43a5eed8480b918967083ea48dc3ab9f13c4a7fb'
                         if path == wheel else digest(path))
             with patch.object(rebuild_portable.builder, 'digest', side_effect=fixture_digest):
                 rebuild_portable.update_preparation(root, bundle, args, auxiliary)
 
             updated = json.loads(manifest.read_text())
+            marker = json.loads((prep / 'preparation.json').read_text())
+            self.assertEqual((prep / marker['v5_vocoder']).read_text(), 'public vocoder')
+            self.assertTrue(bundle['shared_v5_vocoder_included'])
+            self.assertFalse(updated['voice_checkpoints_included'])
+            self.assertEqual((prep / 'Lib/site-packages/resampy/data/kaiser_best.npz').read_text(), 'filter')
             self.assertEqual(updated['bytes'], sum(row['bytes'] for row in updated['files'].values()))
             self.assertEqual(set(bundle['files']), {'runtime/preparation/' + name for name in
                              [*updated['files'], 'preparation-manifest.json']})

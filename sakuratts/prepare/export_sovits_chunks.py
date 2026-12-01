@@ -38,7 +38,8 @@ def prepare(source, output, *, precision="fp16"):
         converted = json.loads((split_source / "manifest.json").read_text(encoding="utf-8"))
         (staged / "vocoder-rf.json").write_text(json.dumps(planner.to_dict(), indent=2) + "\n", encoding="utf-8")
         result = {"format": FORMAT,
-            **{key: deepcopy(converted[key]) for key in ("source", "dtype", "config", "inputs", "precision")
+            **{key: deepcopy(converted[key]) for key in ("source", "dtype", "config", "inputs", "precision",
+                                                        "family", "variant", "reference_format")
                if key in converted},
             **{key: deepcopy(split[key]) for key in ("graphs", "weights", "interfaces", "cut", "settings")},
             "rf": file_spec(staged / "vocoder-rf.json"),
