@@ -140,15 +140,15 @@ function animateConversation(early) {
     ['.listen', offset + 0.45, 0.13]
   ];
   if (early) phases.push(['.prepare', offset, 0.19]);
-  const hidden = 'inset(0 100% 0 0 round 2cqw)';
-  const shown = 'inset(0 0% 0 0 round 2cqw)';
+  const hidden = 'translateX(-100%)';
+  const shown = 'translateX(0%)';
   for (const [selector, start, duration] of phases) {
     const task = wake.querySelector(selector);
     conversationAnimations.push(task.animate([
-      {clipPath: hidden, offset: 0},
-      {clipPath: hidden, offset: start},
-      {clipPath: shown, offset: start + duration},
-      {clipPath: shown, offset: 1}
+      {transform: hidden, offset: 0},
+      {transform: hidden, offset: start},
+      {transform: shown, offset: start + duration},
+      {transform: shown, offset: 1}
     ], {...timing, pseudoElement: '::before'}));
     conversationAnimations.push(task.animate([
       {color: '#a8a49a', outlineColor: '#d9d5cb', offset: 0},
@@ -249,10 +249,10 @@ function render() {
     for (const label of memory.querySelectorAll('.idle-only')) {
       label.setAttribute('aria-hidden', String(!idle));
     }
-    if (entering) countGroup('peak', 450);
+    if (entering) countGroup('peak', 650);
     if (idle && !entering) countGroup('idle', 0);
   }
-  if (entering && current === timePage) countGroup('time', 450);
+  if (entering && current === timePage) countGroup('time', 650);
   lastPage = current;
   document.querySelector('#counter').textContent = (position + 1) + ' / ' + steps.length;
   previous.disabled = position === 0;
