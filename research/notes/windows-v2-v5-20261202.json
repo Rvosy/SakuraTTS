@@ -1,0 +1,558 @@
+{
+  "commit": "989008c8cdf1fa3e3d41e97f6092a44d05698727",
+  "wheel_sha256": "c97ca168787ba5c3cc744ab5cc709da3a424c040d6e188542d0cb594e8125279",
+  "manifest_sha256": "701b15d54f739b52e51b7007ebc2a1837bf8d62cc5fd164390967bccf7ac9d9b",
+  "files_verified": 21315,
+  "platform": "Windows 11 22631 / Ryzen 7 9700X / RTX 5070 Ti 610.62 / AMD Radeon Graphics 32.0.13018.6, DXGI 1",
+  "inputs": {
+    "gpt": "732f94e63b148066e24c7f9d2637f3374083e637635f07fbdb695dee20ddbe1f",
+    "sovits": "924fdccaa3c574bf139c25c9759aa1ed3b3f99e19a7c529ee996c2bc17663695",
+    "reference": "e4b51c3f2754de67dbb75cf49634e4518d1008c02e69d122350c3df3084f991e"
+  },
+  "v5_inputs": {
+    "s1v3.ckpt": "87133414860ea14ff6620c483a3db5ed07b44be42e2c3fcdad65523a729a745a",
+    "hf_revision": "8f8857563c040d542de108a2c18b0425abd6c9c5",
+    "sha256": {
+      "vocoder": "b7543c83222aa2105bb4efb56845086bc5f2eeba61243d723ffa062052b3221f",
+      "s2Gv5turbo": "287b32a06b7d486f5303ec520468b0728fb01aac8b0f5d86fd5455c9a1d3e022",
+      "s2Gv5dev": "16c11fc588a9229a479316a11fc0f518087e79773f5271666a90b39d50460407"
+    }
+  },
+  "language": "zh",
+  "text": "今天是星期五。",
+  "seed": 7,
+  "windows_http": {
+    "v2-amd": {
+      "family": "v2",
+      "backend": "directml",
+      "profile": "fp16",
+      "mode": "direct",
+      "checks": {
+        "invalid_stream_mode": 400,
+        "first": {
+          "status": 200,
+          "rate": 32000,
+          "frames": 101760,
+          "http_s": 27.563,
+          "pcm_sha256": "b778795a1a061d328958002a273c2688e98f82dd3b6791674cd26d0343df51b0"
+        },
+        "repeat": {
+          "status": 200,
+          "rate": 32000,
+          "frames": 101760,
+          "http_s": 3.265,
+          "pcm_sha256": "b778795a1a061d328958002a273c2688e98f82dd3b6791674cd26d0343df51b0"
+        },
+        "exit_request": 200,
+        "exit_code": 0
+      }
+    },
+    "v2-cpu": {
+      "family": "v2",
+      "backend": "cpu",
+      "profile": "balanced",
+      "mode": "direct",
+      "checks": {
+        "invalid_stream_mode": 400,
+        "first": {
+          "status": 200,
+          "rate": 32000,
+          "frames": 67200,
+          "http_s": 20.406,
+          "pcm_sha256": "d22397b2385e8f43c5826e071ac2154f9ed30af9cddf8155a0437606e3f80fa6"
+        },
+        "repeat": {
+          "status": 200,
+          "rate": 32000,
+          "frames": 67200,
+          "http_s": 0.5,
+          "pcm_sha256": "d22397b2385e8f43c5826e071ac2154f9ed30af9cddf8155a0437606e3f80fa6"
+        },
+        "ja_stream_pcm_bytes": 197120,
+        "missing_sovits": 400,
+        "after-switch-error": {
+          "status": 200,
+          "rate": 32000,
+          "frames": 23680,
+          "http_s": 0.156,
+          "pcm_sha256": "2a129bc332b41b9a3b01b0f54ffb5908385c7e4603b8d6ed2661d7431db42c94"
+        },
+        "exit_request": 200,
+        "exit_code": 0
+      }
+    },
+    "v2-cpu-low": {
+      "family": "v2",
+      "backend": "cpu",
+      "profile": "low-memory",
+      "mode": "direct",
+      "checks": {
+        "invalid_stream_mode": 400,
+        "first": {
+          "status": 200,
+          "rate": 32000,
+          "frames": 67200,
+          "http_s": 7.672,
+          "pcm_sha256": "d22397b2385e8f43c5826e071ac2154f9ed30af9cddf8155a0437606e3f80fa6"
+        },
+        "repeat": {
+          "status": 200,
+          "rate": 32000,
+          "frames": 67200,
+          "http_s": 0.875,
+          "pcm_sha256": "d22397b2385e8f43c5826e071ac2154f9ed30af9cddf8155a0437606e3f80fa6"
+        },
+        "ja_stream_pcm_bytes": 197120,
+        "missing_sovits": 400,
+        "after-switch-error": {
+          "status": 200,
+          "rate": 32000,
+          "frames": 23680,
+          "http_s": 0.25,
+          "pcm_sha256": "2a129bc332b41b9a3b01b0f54ffb5908385c7e4603b8d6ed2661d7431db42c94"
+        },
+        "proplus": {
+          "status": 200,
+          "rate": 32000,
+          "frames": 67200,
+          "http_s": 21.656,
+          "pcm_sha256": "1b9b0e31bf0aed125e3406feaf8ad6775f17aee658a321c5646a3f03e6edab60"
+        },
+        "v2-restored": {
+          "status": 200,
+          "rate": 32000,
+          "frames": 67200,
+          "http_s": 4.359,
+          "pcm_sha256": "d22397b2385e8f43c5826e071ac2154f9ed30af9cddf8155a0437606e3f80fa6"
+        },
+        "exit_request": 200,
+        "exit_code": 0
+      }
+    },
+    "v2-cpu-min": {
+      "family": "v2",
+      "backend": "cpu",
+      "profile": "minimum-memory",
+      "mode": "managed",
+      "checks": {
+        "invalid_stream_mode": 400,
+        "first": {
+          "status": 200,
+          "rate": 32000,
+          "frames": 67200,
+          "http_s": 14.39,
+          "pcm_sha256": "d22397b2385e8f43c5826e071ac2154f9ed30af9cddf8155a0437606e3f80fa6"
+        },
+        "repeat": {
+          "status": 200,
+          "rate": 32000,
+          "frames": 67200,
+          "http_s": 1.875,
+          "pcm_sha256": "d22397b2385e8f43c5826e071ac2154f9ed30af9cddf8155a0437606e3f80fa6"
+        },
+        "ja_stream_pcm_bytes": 197120,
+        "missing_sovits": 400,
+        "after-switch-error": {
+          "status": 200,
+          "rate": 32000,
+          "frames": 23680,
+          "http_s": 1.625,
+          "pcm_sha256": "2a129bc332b41b9a3b01b0f54ffb5908385c7e4603b8d6ed2661d7431db42c94"
+        },
+        "exit_request": 200,
+        "exit_code": 0
+      }
+    },
+    "v2-cuda-control": {
+      "family": "v2",
+      "backend": "cuda",
+      "profile": "fp32",
+      "mode": "direct",
+      "checks": {
+        "invalid_stream_mode": 400,
+        "first": {
+          "status": 200,
+          "rate": 32000,
+          "frames": 101760,
+          "http_s": 4.672,
+          "pcm_sha256": "058a49d885d757cd66fee7230bfd83a9bda0301221ac46f98ac6a90fdc3049d6"
+        },
+        "repeat": {
+          "status": 200,
+          "rate": 32000,
+          "frames": 101760,
+          "http_s": 0.234,
+          "pcm_sha256": "2c37888216be87ffb7d63fdd161fce0730accf36a9f78b739d64beac13d2c220"
+        },
+        "long": {
+          "status": 200,
+          "rate": 32000,
+          "frames": 301440,
+          "http_s": 0.782,
+          "pcm_sha256": "780ab05f7a4c7c6bbb30c2d1729f84755b0059e1b383c9192c4e75e9181bbdfe"
+        },
+        "exit_request": 200,
+        "exit_code": 0
+      }
+    },
+    "v2-cuda-fp16": {
+      "family": "v2",
+      "backend": "cuda",
+      "profile": "fp16",
+      "mode": "direct",
+      "checks": {
+        "invalid_stream_mode": 400,
+        "first": {
+          "status": 200,
+          "rate": 32000,
+          "frames": 101760,
+          "http_s": 5.125,
+          "pcm_sha256": "442ef29a7ae808c8b7e4dc1bbbf87f235e66ace6b2cf361d0a3af054153065f5"
+        },
+        "repeat": {
+          "status": 200,
+          "rate": 32000,
+          "frames": 101760,
+          "http_s": 0.188,
+          "pcm_sha256": "442ef29a7ae808c8b7e4dc1bbbf87f235e66ace6b2cf361d0a3af054153065f5"
+        },
+        "exit_request": 200,
+        "exit_code": 0
+      }
+    },
+    "v2-cuda-low": {
+      "family": "v2",
+      "backend": "cuda",
+      "profile": "low-memory",
+      "mode": "direct",
+      "checks": {
+        "invalid_stream_mode": 400,
+        "first": {
+          "status": 200,
+          "rate": 32000,
+          "frames": 101760,
+          "http_s": 9.141,
+          "pcm_sha256": "442ef29a7ae808c8b7e4dc1bbbf87f235e66ace6b2cf361d0a3af054153065f5"
+        },
+        "repeat": {
+          "status": 200,
+          "rate": 32000,
+          "frames": 101760,
+          "http_s": 1.875,
+          "pcm_sha256": "442ef29a7ae808c8b7e4dc1bbbf87f235e66ace6b2cf361d0a3af054153065f5"
+        },
+        "exit_request": 200,
+        "exit_code": 0
+      }
+    },
+    "v2-cuda-min": {
+      "family": "v2",
+      "backend": "cuda",
+      "profile": "minimum-memory",
+      "mode": "managed",
+      "checks": {
+        "invalid_stream_mode": 400,
+        "first": {
+          "status": 200,
+          "rate": 32000,
+          "frames": 101760,
+          "http_s": 62.781,
+          "pcm_sha256": "442ef29a7ae808c8b7e4dc1bbbf87f235e66ace6b2cf361d0a3af054153065f5"
+        },
+        "repeat": {
+          "status": 200,
+          "rate": 32000,
+          "frames": 101760,
+          "http_s": 3.828,
+          "pcm_sha256": "442ef29a7ae808c8b7e4dc1bbbf87f235e66ace6b2cf361d0a3af054153065f5"
+        },
+        "exit_request": 200,
+        "exit_code": 0
+      }
+    },
+    "v5-amd": {
+      "family": "v5turbo",
+      "backend": "directml",
+      "profile": "fp16",
+      "mode": "direct",
+      "checks": {
+        "invalid_stream_mode": 400,
+        "first": {
+          "status": 200,
+          "rate": 48000,
+          "frames": 102720,
+          "http_s": 43.515,
+          "pcm_sha256": "43f290fe9002b217c61346f2540d6ca4fcfca04875060a0b8176a81c1fc46cff"
+        },
+        "repeat": {
+          "status": 200,
+          "rate": 48000,
+          "frames": 102720,
+          "http_s": 8.203,
+          "pcm_sha256": "43f290fe9002b217c61346f2540d6ca4fcfca04875060a0b8176a81c1fc46cff"
+        },
+        "exit_request": 200,
+        "exit_code": 0
+      }
+    },
+    "v5-cpu": {
+      "family": "v5turbo",
+      "backend": "cpu",
+      "profile": "balanced",
+      "mode": "direct",
+      "checks": {
+        "invalid_stream_mode": 400,
+        "first": {
+          "status": 200,
+          "rate": 48000,
+          "frames": 148800,
+          "http_s": 30.484,
+          "pcm_sha256": "e89a989d65f6be4aec743ca7f70aeb09903fa7f6cade5c276545f3987fbc4d47"
+        },
+        "repeat": {
+          "status": 200,
+          "rate": 48000,
+          "frames": 148800,
+          "http_s": 4.703,
+          "pcm_sha256": "e89a989d65f6be4aec743ca7f70aeb09903fa7f6cade5c276545f3987fbc4d47"
+        },
+        "dev-default": {
+          "status": 200,
+          "rate": 48000,
+          "frames": 39360,
+          "http_s": 61.531,
+          "pcm_sha256": "89e90204e45c2f2beb7472fbdfe73fcf8e3d7e9306d2772f65261a0385d349bd"
+        },
+        "exit_request": 200,
+        "exit_code": 0
+      }
+    },
+    "v5-cuda": {
+      "family": "v5turbo",
+      "backend": "cuda",
+      "profile": "fp32",
+      "mode": "direct",
+      "checks": {
+        "invalid_stream_mode": 400,
+        "first": {
+          "status": 200,
+          "rate": 48000,
+          "frames": 102720,
+          "http_s": 34.609,
+          "pcm_sha256": "28affb2b5fb54dc86d4a45dabde0225b7e88ca9ad93928d5e79b038b3945d313"
+        },
+        "repeat": {
+          "status": 200,
+          "rate": 48000,
+          "frames": 102720,
+          "http_s": 0.422,
+          "pcm_sha256": "28affb2b5fb54dc86d4a45dabde0225b7e88ca9ad93928d5e79b038b3945d313"
+        },
+        "exit_request": 200,
+        "exit_code": 0
+      }
+    },
+    "v5-cuda-fp16": {
+      "family": "v5turbo",
+      "backend": "cuda",
+      "profile": "fp16",
+      "mode": "direct",
+      "checks": {
+        "invalid_stream_mode": 400,
+        "first": {
+          "status": 200,
+          "rate": 48000,
+          "frames": 102720,
+          "http_s": 6.89,
+          "pcm_sha256": "78cfb68b051bf216e34a8120c652e337a3958ab2cdc9ae3461f87adb0b1586df"
+        },
+        "repeat": {
+          "status": 200,
+          "rate": 48000,
+          "frames": 102720,
+          "http_s": 0.422,
+          "pcm_sha256": "78cfb68b051bf216e34a8120c652e337a3958ab2cdc9ae3461f87adb0b1586df"
+        },
+        "exit_request": 200,
+        "exit_code": 0
+      }
+    },
+    "v5-dev-amd": {
+      "family": "v5dev",
+      "backend": "directml",
+      "profile": "fp16",
+      "mode": "direct",
+      "checks": {
+        "invalid_stream_mode": 400,
+        "first": {
+          "status": 200,
+          "rate": 48000,
+          "frames": 102720,
+          "http_s": 110.328,
+          "pcm_sha256": "07a2e7467381bd6070806c6cec54aa9b261d643ff6e760af31a1a9cc575b5467"
+        },
+        "repeat": {
+          "status": 200,
+          "rate": 48000,
+          "frames": 102720,
+          "http_s": 81.141,
+          "pcm_sha256": "07a2e7467381bd6070806c6cec54aa9b261d643ff6e760af31a1a9cc575b5467"
+        },
+        "exit_request": 200,
+        "exit_code": 0
+      }
+    },
+    "v5-dev-cuda": {
+      "family": "v5dev",
+      "backend": "cuda",
+      "profile": "fp32",
+      "mode": "direct",
+      "checks": {
+        "invalid_stream_mode": 400,
+        "first": {
+          "status": 200,
+          "rate": 48000,
+          "frames": 102720,
+          "http_s": 23.828,
+          "pcm_sha256": "bc37a581c0d2dec96dacc7f450c52e707b2207e1f48fd0a7f84b29b1fff680c9"
+        },
+        "repeat": {
+          "status": 200,
+          "rate": 48000,
+          "frames": 102720,
+          "http_s": 2.328,
+          "pcm_sha256": "bc37a581c0d2dec96dacc7f450c52e707b2207e1f48fd0a7f84b29b1fff680c9"
+        },
+        "exit_request": 200,
+        "exit_code": 0
+      }
+    },
+    "v5-stream": {
+      "family": "v5turbo",
+      "backend": "cuda",
+      "profile": "fp32",
+      "mode": "direct",
+      "checks": {
+        "invalid_stream_mode": 400,
+        "first": {
+          "status": 200,
+          "rate": 48000,
+          "frames": 102720,
+          "http_s": 4.375,
+          "pcm_sha256": "3db28bbab5276c7b6cdbd23f72448c05f8c8deeaabba47a09eb706d1f2244faa"
+        },
+        "repeat": {
+          "status": 200,
+          "rate": 48000,
+          "frames": 102720,
+          "http_s": 0.328,
+          "pcm_sha256": "3db28bbab5276c7b6cdbd23f72448c05f8c8deeaabba47a09eb706d1f2244faa"
+        },
+        "first_stream_bytes": 1024,
+        "busy_status": 409,
+        "ready_after_disconnect_s": 0.094,
+        "after-disconnect": {
+          "status": 200,
+          "rate": 48000,
+          "frames": 102720,
+          "http_s": 0.313,
+          "pcm_sha256": "3db28bbab5276c7b6cdbd23f72448c05f8c8deeaabba47a09eb706d1f2244faa"
+        },
+        "exit_request": 200,
+        "exit_code": 0
+      }
+    }
+  },
+  "v2_cuda_seed1234": {
+    "checks": {
+      "raw_checkpoint_conversion": true,
+      "new_reference_preparation": true,
+      "configured_execution": true,
+      "repeated_pcm_within_one_lsb": true,
+      "managed_disk_cache": true,
+      "sleeping_inference_tree_exited": true,
+      "observed_executables_bundled_or_system": true,
+      "default_direct_disk_cache": true,
+      "raw_inputs_unchanged": true
+    },
+    "audio": [
+      {
+        "name": "managed-first",
+        "frames": 23680,
+        "sample_rate": 32000,
+        "pcm_sha256": "57b0f69197cb8ef4ae5cc28b7278bbdd138168188a4bf32d8c025865d71f1b11"
+      },
+      {
+        "name": "managed-repeat",
+        "frames": 23680,
+        "sample_rate": 32000,
+        "pcm_sha256": "57b0f69197cb8ef4ae5cc28b7278bbdd138168188a4bf32d8c025865d71f1b11"
+      },
+      {
+        "name": "managed-restart",
+        "frames": 23680,
+        "sample_rate": 32000,
+        "pcm_sha256": "57b0f69197cb8ef4ae5cc28b7278bbdd138168188a4bf32d8c025865d71f1b11"
+      },
+      {
+        "name": "direct-reuse",
+        "frames": 23680,
+        "sample_rate": 32000,
+        "pcm_sha256": "57b0f69197cb8ef4ae5cc28b7278bbdd138168188a4bf32d8c025865d71f1b11"
+      }
+    ]
+  },
+  "asr": {
+    "official-v2-7.wav": {
+      "whisper": "今圈星期五",
+      "paraformer": "今天星期五"
+    },
+    "official-v2-1234.wav": {
+      "whisper": "谢谢大家",
+      "paraformer": "是"
+    },
+    "v2-cuda-lifecycle/managed-first.wav": {
+      "whisper": "感谢观看",
+      "paraformer": "是"
+    },
+    "v2-cpu/first.wav": {
+      "whisper": "今天是星期五",
+      "paraformer": "今天是星期五"
+    },
+    "v2-cuda-min/first.wav": {
+      "whisper": "今天是星期五",
+      "paraformer": "今天是星期五"
+    },
+    "v2-amd/first.wav": {
+      "whisper": "今天是星期五",
+      "paraformer": "今天是星期五"
+    },
+    "v2-cpu/after-switch-error.wav": {
+      "whisper": "Thank you."
+    },
+    "v2-cuda-control/first.wav": {
+      "whisper": "今天是星期五"
+    },
+    "v2-cuda-control/long.wav": {
+      "whisper": "明天下午三点我们在银行门口见面去之前先看一下天气预报如果下雨记得带伞"
+    },
+    "v5-amd/first.wav": {
+      "whisper": "今天是星期五",
+      "paraformer": "今天是星期五"
+    },
+    "v5-cuda/first.wav": {
+      "whisper": "今天是星期五",
+      "paraformer": "今天是星期五"
+    },
+    "v5-cuda-fp16/first.wav": {
+      "whisper": "今天是星期五"
+    },
+    "v5-cpu/first.wav": {
+      "whisper": "今天是星期五",
+      "paraformer": "今天是星期五"
+    },
+    "v5-cpu/dev-default.wav": {
+      "whisper": "Thank you."
+    }
+  }
+}

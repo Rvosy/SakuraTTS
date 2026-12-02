@@ -24,6 +24,7 @@ CPU / AMD 的当前入口只保留 CPU `int8` 和 DirectML `fp16`，默认参数
 
 文档中的早期方案与交接记录按日期归档：
 
+- [Windows V2 / V5 三后端验收](notes/windows-v2-v5-20261202.md)
 - [SakuraTTS 与 GPT-SoVITS 的 Mac 多语种对照](notes/macos-multilingual-comparison-20261123.md)
 - [Windows 普通话合成与语言整合包](notes/windows-mandarin-20261120.md)
 - [Windows 普通话前端的系统内存、冷启动与热处理耗时](notes/windows-mandarin-frontend-memory-20261120.md)
