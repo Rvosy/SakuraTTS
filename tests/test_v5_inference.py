@@ -96,11 +96,9 @@ class V5InferenceTests(unittest.TestCase):
                 with self.subTest(backend=backend, profile=profile):
                     name, opts = resolve_profile(backend, profile)
                     precision = "fp16" if backend == "directml" or backend == "cuda" and profile != "fp32" else "fp32"
-                    runtime = SimpleNamespace(acoustic_precision=precision, manifests={"sovits": manifest("v5dev")})
-                    validate_runtime_precision(backend, name, runtime)
-                    runtime.acoustic_precision = "fp32" if precision == "fp16" else "fp16"
+                    validate_runtime_precision(backend, name, precision)
                     with self.assertRaisesRegex(ValueError, "requires a"):
-                        validate_runtime_precision(backend, name, runtime)
+                        validate_runtime_precision(backend, name, "fp32" if precision == "fp16" else "fp16")
                     if backend == "cpu":
                         frames, policy = resolve_cpu_acoustics(CFM_ONNX, opts.get("acoustic_chunk_frames"),
                                                                opts.get("acoustic_session_policy", "resident"))

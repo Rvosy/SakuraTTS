@@ -74,11 +74,11 @@ def uses_staged_policy(profile, overrides=None):
     return (overrides or {}).get("policy", default) == "staged"
 
 
-def validate_runtime_precision(backend, profile, runtime):
+def validate_runtime_precision(backend, profile, acoustic_precision):
     """A precision preset must not silently run a mismatched acoustic package."""
-    expected = "fp32" if backend in ("cpu", "mlx") or profile in ("fp32", "int8") else (
-        "fp16" if profile == "fp16" or backend == "cuda" and profile in ("low-memory", "minimum-memory") else None)
-    if expected is not None and runtime.acoustic_precision != expected:
+    preset = _PROFILES[backend][profile]
+    expected = "fp16" if preset.get("allow_experimental_acoustic_fp16") else "fp32"
+    if acoustic_precision != expected:
         raise ValueError(f"Profile {profile} requires a {expected} acoustic package; "
-                         f"the selected model contains {runtime.acoustic_precision}. "
+                         f"the selected model contains {acoustic_precision}. "
                          "Selecting a profile does not convert model weights.")

@@ -61,7 +61,7 @@ class Engine:
             experimental=options, load_references=load_references)
         try:
             if profile is not None:
-                validate_runtime_precision(selected, profile, runtime)
+                validate_runtime_precision(selected, profile, runtime.acoustic_precision)
         except BaseException as error:
             try:
                 runtime.close()

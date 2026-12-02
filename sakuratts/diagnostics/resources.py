@@ -96,9 +96,7 @@ def _check_runtime_packages(config_path, *, backend=None, profile=None,
             precision_options.update(acoustic_chunk_frames=frames, acoustic_session_policy=policy)
     acoustic, _ = read_manifest(paths["sovits"], manifest=manifests["sovits"], **precision_options)
     if profile is not None:
-        from types import SimpleNamespace
-        validate_runtime_precision(backend, profile, SimpleNamespace(
-            acoustic_precision="fp16" if is_fp16 else "fp32", manifests={"sovits": acoustic}))
+        validate_runtime_precision(backend, profile, "fp16" if is_fp16 else "fp32")
     if (frontend.get("format") != "sakuratts-japanese-frontend-resources-v1"
             or not {"symbols-v2.json", "user.dict", "lid.176.bin"}.issubset(frontend["files"])):
         raise ValueError("Incomplete Japanese frontend resource package")
