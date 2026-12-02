@@ -154,7 +154,7 @@ class V2ServiceTests(unittest.TestCase):
 
     def test_yaml_switch_weights_across_families_and_restore_failed_load(self):
         yaml = self.root / "tts.yaml"
-        yaml.write_text(f"custom:\n  version: v2\n  device: cpu\nsakuratts:\n  model: {self.config}\n")
+        yaml.write_text(f"custom:\n  version: v3\n  device: cpu\nsakuratts:\n  model: {self.config}\n")
         selected, settings = read_inference_configuration(tts_config=yaml)
         self.assertEqual((selected, settings["backend"]), (str(self.config), "cpu"))
         with (patch("sakuratts.TTS_infer_pack.frontend.load_frontend"),
@@ -162,6 +162,7 @@ class V2ServiceTests(unittest.TestCase):
               patch("sakuratts.module.sovits.ORTSoVITS.load") as load):
             service = Inference(tts_config=yaml)
             self.addCleanup(service.close)
+            self.assertEqual(service.info()["sample_rate"], 32000)
             for variant in ("v2ProPlus", "v5turbo", "v2"):
                 package = self.root / variant
                 package.mkdir()
@@ -170,6 +171,7 @@ class V2ServiceTests(unittest.TestCase):
                 write_json(package / "manifest.json", meta)
                 service.set_weights("sovits", package)
                 self.assertEqual(service.references.variant, variant)
+                self.assertEqual(service.info()["sample_rate"], meta["config"]["sample_rate"])
             gpt = self.root / "gpt"
             write_json(gpt / "manifest.json", {"format": "sakuratts-gpt-fp32-v1", "dtype": "float32",
                        "source": {"checkpoint_sha256": "new GPT", "official_commit": "source"}})

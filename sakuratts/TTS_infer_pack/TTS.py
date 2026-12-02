@@ -262,8 +262,9 @@ class Inference:
         info = self.engine.model.info()
         info["backend"] = self.engine._runtime.name
         acoustic = self.engine._runtime.manifests["sovits"]
+        info["sample_rate"] = acoustic["config"]["sample_rate"]
         if acoustic_family(acoustic) == "cfm":
-            info.update(acoustic_family="cfm", variant=acoustic_variant(acoustic), sample_rate=acoustic["config"]["sample_rate"])
+            info.update(acoustic_family="cfm", variant=acoustic_variant(acoustic))
         info.pop("references", None)
         info.pop("default_reference", None)
         return info

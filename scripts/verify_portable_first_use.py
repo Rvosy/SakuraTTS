@@ -97,13 +97,15 @@ def external_environment(output):
     return environment
 
 
-def audio_info(data):
+def audio_info(data, expected_rate=None):
     with wave.open(io.BytesIO(data), "rb") as stream:
         rate, channels, width, frames = (stream.getframerate(), stream.getnchannels(),
                                         stream.getsampwidth(), stream.getnframes())
         pcm = stream.readframes(frames)
-    if (rate, channels, width) != (32000, 1, 2) or not frames:
-        raise AssertionError("Expected nonempty 32 kHz mono int16 WAV")
+    if (channels, width) != (1, 2) or not frames or rate <= 0:
+        raise AssertionError("Expected nonempty mono int16 WAV with a positive sample rate")
+    if expected_rate is not None and rate != expected_rate:
+        raise AssertionError(f"Expected {expected_rate} Hz WAV, got {rate} Hz")
     if len(pcm) != frames * width or not any(pcm):
         raise AssertionError("WAV contains truncated or entirely silent PCM")
     return {"sample_rate": rate, "channels": channels, "frames": frames,
@@ -128,6 +130,8 @@ def compare_audio(paths):
     base_info, baseline = decoded[0]
     comparisons = []
     for path, (info, pcm) in zip(paths[1:], decoded[1:]):
+        if info["sample_rate"] != base_info["sample_rate"]:
+            raise AssertionError(f"{path}: expected {base_info['sample_rate']} Hz, got {info['sample_rate']} Hz")
         row = {"wav": str(path), "reference_pcm_sha256": base_info["pcm_sha256"],
                "pcm_sha256": info["pcm_sha256"], "reference_samples": len(baseline),
                "samples": len(pcm), "same_length": len(pcm) == len(baseline),
@@ -328,13 +332,18 @@ class Service:
         paths += [self.log_path]
         return "".join(path.read_text(encoding="utf-8", errors="replace") for path in paths if path.is_file())
 
+    def check_audio(self, data):
+        status = self.record["awake" if self.mode == "managed" else "initial_health"]
+        # Older VITS bundles omit the rate and produce 32 kHz audio.
+        return audio_info(data, status["model"].get("sample_rate", 32000))
+
     def synthesize(self, request, name):
         started = time.monotonic()
         data = self.http("/tts", request)
         if not isinstance(data, bytes):
             raise AssertionError("Expected WAV response, got JSON: " + repr(data))
         elapsed = time.monotonic() - started
-        info = audio_info(data)
+        info = self.check_audio(data)
         path = self.output / (name + ".wav")
         with path.open("xb") as stream:
             stream.write(data)
@@ -500,8 +509,7 @@ def speech_request(reference, prompt_text, text=TEXT, text_lang="ja", prompt_lan
 
 def verify(args, report):
     config = args.output / "tts-config.json"
-    config.write_text(json.dumps({"custom": {"version": "v2Pro" if args.backend == "mlx" else "v2ProPlus", "device": args.backend, "is_half": False,
-        "t2s_weights_path": str(args.gpt), "vits_weights_path": str(args.sovits)},
+    config.write_text(json.dumps({"custom": {"t2s_weights_path": str(args.gpt), "vits_weights_path": str(args.sovits)},
         "sakuratts": {"backend": args.backend, "profile": args.profile}},
         ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     (args.output / "external-cwd").mkdir()

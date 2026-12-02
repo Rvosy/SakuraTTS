@@ -38,7 +38,7 @@ python api_v2.py -a 127.0.0.1 -p 9880 -c configs/tts_infer.yaml
 | `GET /control?command=exit` | 结束独立服务 | 等待资源清理；嵌入 ASGI 时需宿主提供控制回调 |
 | `GET /control?command=restart` | 重启服务状态 | 恢复启动配置，运行中切换的权重不会写回配置；PID 不保证变化 |
 
-`GET /health` 查询服务与模型状态，`GET /models` 返回当前模型信息，无模型时返回 `[]`。`GET /docs` 和 `GET /openapi.json` 提供接口定义。需要空闲休眠、提前唤醒时，可选用[后台控制模式](http-api.md#可选后台控制模式)。
+`GET /health` 查询服务与模型状态，`GET /models` 返回当前模型信息，无模型时返回 `[]`。模型信息中的 `sample_rate` 是输出采样率，单位为 Hz。`GET /docs` 和 `GET /openapi.json` 提供接口定义。需要空闲休眠、提前唤醒时，可选用[后台控制模式](http-api.md#可选后台控制模式)。
 
 仓库保留的 `api.py` 启动脚本也启动这套 V2 服务。旧协议的 `/`、`/set_model`、`/change_refer` 返回 404，不能因为启动文件同名就沿用旧客户端协议。
 

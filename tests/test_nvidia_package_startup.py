@@ -16,8 +16,9 @@ def fixture(root):
     for name in ("gpt", "sovits", "frontend", "reference", "outside"):
         (root / name).mkdir()
     source = {"official_commit": "source", "checkpoint_sha256": "checkpoint"}
-    for name in ("gpt", "sovits"):
-        (root / name / "manifest.json").write_text(json.dumps({"source": source, "dtype": "float32"}), encoding="utf-8")
+    for name, config in (("gpt", {}), ("sovits", {"sample_rate": 32000})):
+        (root / name / "manifest.json").write_text(json.dumps({
+            "source": source, "dtype": "float32", "config": config}), encoding="utf-8")
     frontend = root / "frontend"
     (frontend / "classic-python/pyopenjtalk/dictionary").mkdir(parents=True)
     for name, content in (("symbols-v2.json", b'["a"]'), ("user.dict", b"user"), ("lid.176.bin", b"language")):

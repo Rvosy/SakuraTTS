@@ -99,10 +99,13 @@ class PortableFirstUseHarnessTests(unittest.TestCase):
         with wave.open(stream, "wb") as output:
             output.setnchannels(1)
             output.setsampwidth(2)
-            output.setframerate(32000)
+            output.setframerate(48000)
             output.writeframes(b"\x01\x00\x02\x00")
         data = stream.getvalue()
-        first = harness.audio_info(data)
+        first = harness.audio_info(data, 48000)
+        self.assertEqual(first["sample_rate"], 48000)
+        with self.assertRaisesRegex(AssertionError, "Expected 32000 Hz"):
+            harness.audio_info(data, 32000)
         self.assertEqual(first["pcm_bytes"], 4)
         self.assertEqual(first["pcm_sha256"], harness.hashlib.sha256(data[44:]).hexdigest())
         with self.assertRaisesRegex(AssertionError, "truncated"):
@@ -124,6 +127,12 @@ class PortableFirstUseHarnessTests(unittest.TestCase):
                 paths.append(path)
             exact = harness.compare_audio(paths[:2])
             self.assertTrue(exact["bit_exact"])
+            with wave.open(str(root / "resampled.wav"), "wb") as output:
+                output.setparams((1, 2, 48000, 0, "NONE", "not compressed"))
+                with wave.open(str(paths[0]), "rb") as original:
+                    output.writeframes(original.readframes(original.getnframes()))
+            with self.assertRaisesRegex(AssertionError, "expected 32000 Hz"):
+                harness.compare_audio([paths[0], root / "resampled.wav"])
             accepted = harness.compare_audio([paths[0], paths[2]])
             self.assertTrue(accepted["within_one_lsb"])
             self.assertFalse(accepted["bit_exact"])

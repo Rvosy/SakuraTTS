@@ -25,7 +25,7 @@ import psutil
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "research/tools")]
-from verify_portable_first_use import Service, audio_info, available_port, sha256
+from verify_portable_first_use import Service, available_port, sha256
 from windows_wddm_memory import WDDMMemorySampler
 
 
@@ -148,7 +148,7 @@ def request_audio(service, payload, path):
             raise RuntimeError(f"HTTP {response.status}: {data[:2000]!r}")
     finally:
         connection.close()
-    info = audio_info(data)
+    info = service.check_audio(data)
     path.write_bytes(data)
     return dict(info, start=start, end=end, http_seconds=end-start, rtf=(end-start)/info["audio_seconds"])
 

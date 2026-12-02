@@ -21,6 +21,7 @@ class FakeRuntime:
         self.packages = {name: Path(name) for name in ("gpt", "sovits", "frontend")}
         self.manifests = {name: {"source": {"checkpoint_sha256": name,
             "official_commit": "test-source"}} for name in ("gpt", "sovits")}
+        self.manifests["sovits"]["config"] = {"sample_rate": 32000}
 
     def load(self):
         self.loaded = True

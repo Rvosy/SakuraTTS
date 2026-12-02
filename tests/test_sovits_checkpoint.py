@@ -61,7 +61,7 @@ class SoVITSCheckpointTests(unittest.TestCase):
         modules = {"process_ckpt": process, "module": ModuleType("module"), "module.models": models}
         with patch.dict(sys.modules, modules), patch.object(sys, "path", sys.path.copy()), \
                 patch.object(sys, "dont_write_bytecode", sys.dont_write_bytecode):
-            yield lambda: load_checkpoint(Path("voice.pth"), Path("official"))
+            yield lambda: load_checkpoint(Path("voice.pth"), Path.cwd())
 
     def test_supported_families_use_checkpoint_architecture_and_preserve_source_dtype(self):
         for family in ("v2", "v2Pro", "v2ProPlus"):
@@ -113,12 +113,13 @@ class SoVITSCheckpointTests(unittest.TestCase):
                 process.load_sovits_new.assert_not_called()
                 models.SynthesizerTrn.assert_not_called()
 
-    def test_header_and_config_conflict_is_rejected_before_model_construction(self):
+    def test_proplus_weights_load_with_an_inherited_training_version(self):
         config, _, process, models = self.fixture("v2ProPlus")
-        config["model"]["version"] = "v2Pro"
-        with self.upstream(process, models) as load, self.assertRaisesRegex(ValueError, "disagree"):
-            load()
-        models.SynthesizerTrn.assert_not_called()
+        config["model"]["version"] = "v2"
+        with self.upstream(process, models) as load:
+            checkpoint = load()
+        self.assertEqual(checkpoint.model_config["version"], "v2ProPlus")
+        self.assertEqual(config["model"]["version"], "v2")
 
     def test_missing_training_encoder_is_allowed_but_inference_weights_are_required(self):
         _, state, process, models = self.fixture()

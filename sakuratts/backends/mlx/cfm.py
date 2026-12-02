@@ -39,11 +39,11 @@ class MLXVocoder(MLXSoVITSDecoder):
 
 
 class MLXCFM:
-    sample_rate = 48000
     _classes = {"decode_encp": MLXConditionEncoder, "estimator": MLXDiT, "vocoder": MLXVocoder}
 
     def __init__(self, package, manifest, *, session_policy):
         self.package, self.manifest = Path(package), manifest
+        self.sample_rate = manifest["config"]["sample_rate"]
         self.session_policy = session_policy
         self.components = {}
         if session_policy == "resident":

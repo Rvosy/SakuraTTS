@@ -5,6 +5,7 @@ not import PyTorch or the upstream source tree.
 """
 
 from dataclasses import dataclass
+import os
 from pathlib import Path
 from typing import Optional
 import sys
@@ -66,7 +67,14 @@ def load_checkpoint(checkpoint, source, *, v5_base=None):
     sys.dont_write_bytecode = True
     source = Path(source).resolve()
     sys.path[:0] = [str(source / "GPT_SoVITS"), str(source)]
-    from process_ckpt import load_sovits_new
+    # Upstream initializes its translation table relative to the import-time cwd.
+    # A source tree on another Windows drive has no relative path from the caller.
+    caller_directory = Path.cwd()
+    try:
+        os.chdir(source)
+        from process_ckpt import load_sovits_new
+    finally:
+        os.chdir(caller_directory)
 
     family, lora = checkpoint_family(checkpoint, source)
     v5 = family in VARIANTS
@@ -81,8 +89,6 @@ def load_checkpoint(checkpoint, source, *, v5_base=None):
             raise ValueError("Unsupported V1 SoVITS checkpoint (322 phonemes)")
         family = "v2"
     config = plain(original["config"])
-    if not v5 and config["model"].get("version", family) != family:
-        raise ValueError("Checkpoint header and model configuration disagree")
     model_config = dict(config["model"], version=family, semantic_frame_rate="25hz")
     if v5:
         from module.models import SynthesizerTrnV3 as constructor
