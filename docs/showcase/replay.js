@@ -100,12 +100,6 @@ function terminalLine(record) {
   return {time: match[1] ?? match[4], message};
 }
 const terminal = records.map(terminalLine);
-const baseDpr = window.devicePixelRatio;
-function sizeTerminal() {
-  logList.style.fontSize = (13 * baseDpr / window.devicePixelRatio) + 'px';
-}
-sizeTerminal();
-window.addEventListener('resize', sizeTerminal);
 
 function paintLog() {
   if (shown && records[shown - 1].at > takePosition + .000001) {
@@ -116,14 +110,21 @@ function paintLog() {
   while (shown < records.length && records[shown].at <= takePosition + .000001) {
     const record = records[shown];
     const line = terminal[shown++];
-    if (fullLog) batch.append(record.raw + '\n');
-    else if (line) {
+    if (!fullLog && !line) continue;
+    const row = document.createElement('span');
+    row.className = 'line';
+    if (fullLog) row.textContent = record.raw;
+    else {
       const time = document.createElement('time');
       time.textContent = line.time;
-      batch.append(time, '  ' + line.message + '\n');
+      row.append(time, '  ' + line.message);
     }
+    batch.append(row);
   }
-  if (batch.hasChildNodes()) {
+  // Lines that arrive during playback slide in; bulk repaints after a seek appear at once.
+  const added = batch.childElementCount;
+  if (added && added <= 4) for (const row of batch.children) row.classList.add('fresh');
+  if (added) {
     logList.append(batch);
     logList.scrollTop = logList.scrollHeight;
   }
@@ -167,9 +168,29 @@ function paintTake(seconds) {
 
 function runFrame() {
   const seconds = hasMovie ? movie.currentTime : (performance.now() - previewOrigin) / 1000;
-  if (!hasMovie && seconds >= takeDuration) previewOrigin = null;
+  const finished = !hasMovie && seconds >= takeDuration;
+  if (finished) previewOrigin = null;
   paintTake(seconds);
-  if (hasMovie ? !movie.paused : previewOrigin !== null) replayFrame = requestAnimationFrame(runFrame);
+  if (takeRunning()) replayFrame = requestAnimationFrame(runFrame);
+  if (finished) takeEnded();
+}
+
+function takeRunning() {
+  return hasMovie ? !movie.paused : previewOrigin !== null;
+}
+
+// Autoplay starts the take from its beginning, or just before the first wake in the log-only preview.
+async function startTake() {
+  previewOpened = true;
+  const origin = hasMovie ? 0 : Math.max(0, firstWake - .6);
+  if (hasMovie) {
+    movie.currentTime = origin;
+    try { await movie.play(); } catch (error) { if (error.name !== 'AbortError') takeClock.textContent = '录屏无法播放'; }
+  } else {
+    cancelAnimationFrame(replayFrame);
+    previewOrigin = performance.now() - origin * 1000;
+    runFrame();
+  }
 }
 
 function pauseTake() {
@@ -219,7 +240,8 @@ if (hasMovie) {
     paintTake(movie.currentTime);
   };
   movie.onplay = () => { cancelAnimationFrame(replayFrame); runFrame(); };
-  movie.onpause = movie.onseeked = movie.onended = () => paintTake(movie.currentTime);
+  movie.onpause = movie.onseeked = () => paintTake(movie.currentTime);
+  movie.onended = () => { paintTake(movie.currentTime); takeEnded(); };
   movie.onerror = () => { takeClock.textContent = '无法读取桌宠录屏'; takePlay.disabled = true; };
   movie.src = recordedTake.video;
 }

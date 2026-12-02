@@ -7,14 +7,17 @@
 </head>
 <body>
 <main id="stage" aria-label="SakuraTTS 产品演示">
-<section class="cover active" data-seconds="5">
-  <h1>SakuraTTS</h1><p class="lead">本地语音合成引擎</p>
+<section class="cover active" data-seconds="6">
+  <div class="voiceprint" aria-hidden="true"></div>
+  <h1>SakuraTTS</h1><p class="lead">本地运行的 GPT-SoVITS 语音合成引擎</p>
+  <ul class="highlights"><li>按需唤醒 · 空闲释放显存</li><li>中文 · 日语 · 英语</li><li>CUDA · DirectML · CPU · Apple MLX</li></ul>
   <aside>SakuraTTS 可以按需加载语音模型，空闲后释放显存。</aside>
 </section>
 <section class="wake" data-seconds="12" inert>
   <p class="scene-label">应用示例 · 对话中的语音合成</p>
   <h2 id="wakeLine">模型常驻</h2>
   <div class="timeline">
+    <div class="sweep-area" aria-hidden="true"><i class="sweep"></i></div>
     <div class="time-lane axis"><span></span><div><span class="sent">发出消息</span><span class="text-ready">拿到第一句</span><span class="expired">空闲期满</span></div></div>
     <div class="time-lane request-lane"><b>大模型请求</b><div class="rail"><span class="task ask">请求</span><span class="task reply">等待回复</span><span class="wake-arrow">唤醒</span></div></div>
     <div class="time-lane"><b>语音引擎</b><div class="rail"><span class="task prepare">加载</span><span class="task synth">合成语音</span></div></div>
@@ -33,6 +36,8 @@
 <section class="memory bench" data-seconds="8" inert>
   <div class="bench-copy"><p class="scene-label">RTX 5060 8 GB · V2ProPlus</p><h2>显存占用</h2>
     <div class="memory-legend" aria-label="显存图例"><span>峰值</span><span class="idle-only">常驻</span></div>
+    <div class="stat" id="peakStat"><b></b><span>标准档峰值显存<br>对比原版 FP16</span></div>
+    <div class="stat resident idle-only" id="residentStat"><b></b><span>请求结束后的常驻显存</span></div>
   </div>
   <div class="bench-plot" id="memoryBars" aria-label="峰值与常驻显存，单位 MB">
     <div class="memory-heading"><span>峰值 / MB</span><span class="idle-only">常驻 / MB</span></div>
@@ -42,7 +47,8 @@
 </section>
 <section class="profile-time bench" data-seconds="10" inert>
   <div class="bench-copy"><p class="scene-label">RTX 5060 8 GB · V2ProPlus</p><h2>合成耗时</h2>
-    <p class="bench-detail">约 26 秒音频</p>
+    <p class="bench-detail">约 26 秒音频 · 越短越快</p>
+    <div class="stat" id="timeStat"><b></b><span>标准档合成耗时<br>对比原版 FP16</span></div>
   </div>
   <div class="bench-plot" id="timeBars" aria-label="FP32 与 FP16 合成耗时"></div>
   <p class="caption">模型已加载，计时到收齐音频。取两次热请求的中位数。</p>
@@ -119,7 +125,9 @@
   <div class="take-controls"><button type="button" id="takePlay">播放回放</button><input id="takeSeek" type="range" min="0" step="any" aria-label="回放进度"><output id="takeTime"></output></div>
   <aside id="takeNote"></aside>
 </section>
-<section class="end" inert><h2>SakuraTTS</h2><a class="project" href="https://github.com/Rvosy/SakuraTTS" target="_blank" rel="noreferrer">github.com/Rvosy/SakuraTTS</a>
+<section class="end" inert>
+  <div class="voiceprint" aria-hidden="true"></div>
+  <h2>SakuraTTS</h2><p class="lead">本地运行的 GPT-SoVITS 语音合成引擎</p><a class="project" href="https://github.com/Rvosy/SakuraTTS" target="_blank" rel="noreferrer">github.com/Rvosy/SakuraTTS</a>
   <aside>安装包、使用方法和实测数据都在项目首页。</aside>
 </section>
 <footer><output id="counter"></output><nav aria-label="演示控制"><button id="prev" title="左方向键">上一页</button><button id="play">自动播放</button><button id="notes" aria-expanded="false">讲稿</button><button id="next" title="空格或右方向键">下一页</button></nav></footer>
