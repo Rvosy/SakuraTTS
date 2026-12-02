@@ -121,7 +121,7 @@ class V5InferenceTests(unittest.TestCase):
                                                                "official_commit": "source"}}},
                 packages={"frontend": root / "frontend", "sovits": root / "sovits"},
                 frontend=SimpleNamespace(segment=segment))
-            engine = SimpleNamespace(_runtime=runtime, model=Model(config, {"references": {}}))
+            engine = SimpleNamespace(_runtime=runtime, model=Model(config, {"references": {"old": "moved-voice"}}))
             settings = dict(gpt_checkpoint="gpt", sovits_checkpoint="dev", official_source=str(root),
                             python="python", cache_dir=str(root / "cache"))
             cache = ReferenceCache(engine, settings)

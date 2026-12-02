@@ -94,12 +94,17 @@ class ReferenceCache:
         base = None
         # Existing prepared packages are optional cache entries, never defaults.
         for path in self.paths:
-            manifest = json.loads((path / "manifest.json").read_text(encoding="utf-8"))
-            if all(manifest["identity"].get(k) == v for k, v in expected.items()):
+            try:
+                manifest = json.loads((path / "manifest.json").read_text(encoding="utf-8"))
+                if not all(manifest["identity"].get(k) == v for k, v in expected.items()):
+                    continue
                 base = PreparedReference.load(path)
-                self.cache_status = 'package'
-                logger.debug("参考音频条件 | 复用部署包缓存 | %s", path)
-                break
+            except FileNotFoundError as error:
+                logger.debug("跳过缺失的预制参考 | %s", error)
+                continue
+            self.cache_status = 'package'
+            logger.debug("参考音频条件 | 复用部署包缓存 | %s", path)
+            break
         if base is None:
             from ..prepare.converter import prepare_reference
             from ..runtime.portable import bundle_root
