@@ -37,7 +37,6 @@ def packages(directory, release, commit):
                 'platform': platform, 'languages': languages, 'path': path, 'url': BASE_URL + path,
                 'bytes': archive.stat().st_size, 'unpackedBytes': report['unpacked_bytes'],
                 'sourceCommit': commit, 'releaseId': release,
-                'validation': 'cpu-synthesis-and-idle' if platform == 'windows-x64' else 'imports-and-managed-http',
             }))
     return records
 
@@ -45,19 +44,17 @@ def packages(directory, release, commit):
 def download_page(release, records):
     rows = []
     for row in records:
-        platform = 'Windows x64' if row['platform'] == 'windows-x64' else 'Mac · Apple silicon'
+        platform = 'Windows x64' if row['platform'] == 'windows-x64' else 'Mac (Apple silicon)'
         languages = '中日英' if 'zh' in row['languages'] else '日英'
         name = PurePosixPath(row['path']).name
-        rows.append(f"| {platform} | {languages} | [{name}]({row['url']}) | {row['bytes'] / 1e9:.2f} GB |")
+        rows.append(f"| {platform} | {languages} | [{name}]({row['url']}) |")
     return '\n'.join([
         '---', 'license: other', '---', '# SakuraTTS', '',
-        f'当前版本 **{release}**。支持 GPT-SoVITS V2、V2Pro、V2ProPlus 和 V5 Turbo / Dev。', '',
-        '| 平台 | 语言 | 下载 | 大小 |', '| --- | --- | --- | ---: |', *rows, '',
-        'Sakura 桌宠用户在插件设置中点击“下载并安装”即可更新日英包。需要普通话时，下载中日英包并选择“导入整合包”。'
-        '更新后沿用原角色权重和参考录音，首次合成会准备模型和参考缓存。', '',
-        '独立使用请解压并按包内 README 配置角色。Windows 支持 CPU、CUDA、DirectML，Apple silicon 使用 MLX。'
-        '完整包自带运行环境和共用 V5 Vocoder。V5 LoRA 还需准备对应底模。', '',
-        '项目代码采用 MIT 许可，随包资源的来源和许可见 `licenses/`。', '',
+        f'版本 {release}。支持 GPT-SoVITS V2、V2Pro、V2ProPlus、V5 Turbo 和 V5 Dev。', '',
+        '| 平台 | 语言 | 整合包 |', '| --- | --- | --- |', *rows, '',
+        'Sakura 插件在线更新默认使用日英包。需要普通话时，在插件设置中导入对应平台的中日英包。'
+        '原有角色权重和参考录音可继续使用。', '',
+        '独立运行方法见包内 README，随附组件的许可证见 licenses 目录。', '',
     ])
 
 
@@ -95,7 +92,7 @@ def publish(api, directory, commit):
     page = download_page(release, records)
     for name, content in [('README.md', page),
                           ('latest-preview.json', json.dumps(index, ensure_ascii=False, indent=2))]:
-        api.upload_file(REPO, 'model', content.encode(), name, commit_message=f'更新 {release} 下载入口')
+        api.upload_file(REPO, 'model', content.encode(), name, commit_message='Update ' + name)
     confirm_download_entry(index, page)
     old = sorted(path for path in existing if PurePosixPath(path).match('previews/*/SakuraTTS-*')
                  and path.endswith(('.7z', '.tar.gz', '.sha256')))
