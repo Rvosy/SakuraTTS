@@ -166,7 +166,7 @@ python scripts/archive_portable.py --bundle dist/SakuraTTS-Windows-CPU-AMD `
 
 `--benchmark` 比较所有档位，记录大小、压缩耗时、校验和解压耗时。样本取自最大的 12 个文件，读取头部、中间和尾部互不重叠的片段，小文件只读取一次。样本不能反映完整文件和跨目录重复内容的全部收益，不能据此宣称整包压缩率或全局最优参数。发行前应对同一完整包比较候选档位。
 
-正式压缩只读取发行清单中的文件；验收产生的缓存、日志、音频及用户后来放入的模型都不会收录。输出 `.7z`、SHA256 和压缩报告，并运行 `7z t` 校验。压缩不改变模型精度或解压后的文件内容。
+正式压缩只读取发行清单中的文件；验收产生的缓存、日志、音频及用户后来放入的模型都不会收录。输出 `.7z` 和压缩报告，并运行 `7z t` 校验。压缩不改变模型精度或解压后的文件内容。
 
 可执行文件过滤器固定为 BCJ，兼容桌宠插件内置的 py7zr 解压器。7-Zip 自动选择的 BCJ2、ARM64 过滤器不受该解压器支持；仅通过 `7z t` 不代表插件可以导入。早期压缩实验使用自动过滤器，其体积结果不能直接视为当前可安装产物的大小。
 
@@ -199,7 +199,7 @@ NVIDIA 使用 `--backend cuda --profile fp32`，DirectML 使用 `--backend direc
 | 2026-09-22 完整包 | [缩减、首次使用、搬迁与解压验收](https://github.com/Rvosy/SakuraTTS/blob/main/research/notes/portable-compact-20260922.md) |
 | 早期精简推理包 | [压缩、解压与单机运行检查](https://github.com/Rvosy/SakuraTTS/blob/main/research/notes/portable-runtime-bundle-20260922.md) |
 
-这些记录中的体积、路径和设备对应当时的构建。查询手头产物应读取 `bundle-manifest.json`、压缩报告及 SHA256 文件。构建和本机验证结果与实际发布状态分别记录。
+这些记录中的体积、路径和设备对应当时的构建。查询手头产物应读取 `bundle-manifest.json`及压缩报告。构建和本机验证结果与实际发布状态分别记录。
 
 Windows 真机记录覆盖 RTX 5060、RTX 5070 Ti 和 Radeon 780M。最低驱动和干净机器安装仍需单独验收。
 

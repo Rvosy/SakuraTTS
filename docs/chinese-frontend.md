@@ -1,8 +1,8 @@
 # 普通话合成与离线资源
 
-## 用 Windows 中日英包合成普通话
+## 用中日英包合成普通话
 
-中日英完整包（`zh-ja-en`）已经带有 G2PW 多音字模型、中文特征 BERT 和发音词表。准备一对支持普通话的 GPT / SoVITS 权重，以及一段参考录音和对应的转写。按[快速开始](../README.md#快速开始)配置模型并启动服务。
+Windows x64 和 Apple silicon 的中日英完整包（`zh-ja-en`）已经带有 G2PW 多音字模型、中文特征 BERT 和发音词表。准备一对支持普通话的 GPT / SoVITS 权重，以及一段参考录音和对应的转写。按[快速开始](../README.md#快速开始)配置模型并启动服务。
 
 下面的 PowerShell 示例生成 `mandarin.wav`。请将 `ref_audio_path` 和 `prompt_text` 换成你自己的录音路径和实际台词。参考语言 `prompt_lang` 与目标语言 `text_lang` 分别设置。
 

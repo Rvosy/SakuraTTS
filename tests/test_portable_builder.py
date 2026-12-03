@@ -68,9 +68,10 @@ class PortableBuilderTests(unittest.TestCase):
                 recipe = builder.read_recipe(root / 'packaging/recipes' / name)
                 names = {builder.Requirement(value).name for value in builder.main_requirements(project, recipe)}
                 self.assertTrue({'nltk', 'wordsegment', 'inflect'} <= names)
-        recipe = builder.read_recipe(root / 'packaging/recipes/windows-x64-zh.toml')
-        names = {builder.Requirement(value).name for value in builder.main_requirements(project, recipe)}
-        self.assertTrue({'pypinyin', 'jieba-fast', 'tokenizers', 'nltk'} <= names)
+        for name in ('windows-x64-zh.toml', 'macos-arm64-zh.toml'):
+            recipe = builder.read_recipe(root / 'packaging/recipes' / name)
+            names = {builder.Requirement(value).name for value in builder.main_requirements(project, recipe)}
+            self.assertTrue({'pypinyin', 'jieba-fast', 'tokenizers', 'nltk'} <= names)
 
     def test_windows_wheels_match_target_python_and_architecture(self):
         with tempfile.TemporaryDirectory() as temporary:

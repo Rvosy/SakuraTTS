@@ -33,7 +33,7 @@ Windows 完整包自带 Python、运行库和模型转换工具，默认使用 C
 | 日英版（`ja-en`） | 日语、英语及日英混读。沿用现有整合包的语言配置。 |
 | 中日英版（`zh-ja-en`） | 在日英版基础上增加普通话发音词表、G2PW 和中文 BERT，用于中文参考录音与中文朗读。[普通话使用说明](docs/chinese-frontend.md) |
 
-已公开的日英预览版可从[魔搭下载页](https://modelscope.cn/models/SuzushimaArisu/SakuraTTS)取得。中日英版当前为本地候选包。Apple silicon 用户见 [Mac 整合包](docs/portable-macos.md)，Linux 用户见 [Linux CPU 指南](docs/linux.md)。
+Windows x64 和 Apple silicon 各提供日英、中日英两种整合包。前往[魔搭下载页](https://modelscope.cn/models/SuzushimaArisu/SakuraTTS)选择平台和语言。Sakura 桌宠的在线更新使用日英包，中日英包可从插件设置导入。Apple silicon 用户见 [Mac 整合包](docs/portable-macos.md)，Linux 用户见 [Linux CPU 指南](docs/linux.md)。
 
 准备一对受支持的 GPT / SoVITS 权重、一段参考录音和录音中的实际台词后，按以下步骤生成第一段语音。
 

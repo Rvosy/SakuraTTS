@@ -118,6 +118,19 @@ print(json.dumps({'probes':len(probes),'passed':True}))
     opener = build_opener(ProxyHandler({}))
     report = {'platform': release['target'], 'gpuSynthesis': False, 'listeningQuality': False}
     report['english'] = json.loads(english.stdout)
+    if apple and 'zh' in release['languages']:
+        probe = """from pathlib import Path
+import json, sys
+from sakuratts.text.processors import ChineseProcessor
+frontend = ChineseProcessor(Path(sys.argv[1]))
+phones, alignment, normalized = frontend.clean('银行今天营业。')
+features = frontend.features(phones, alignment, normalized)
+assert features.shape == (1024, len(phones)) and features.any()
+print(json.dumps({'text': normalized, 'phones': len(phones)}))
+"""
+        chinese = subprocess.run([str(python), '-I', '-c', probe, str(bundle / 'runtime/preparation/official/chinese')],
+                                 stdout=subprocess.PIPE, text=True, encoding='utf-8', check=True)
+        report['chinese'] = json.loads(chinese.stdout)
     if not apple:
         report['i18n'] = check_windows_i18n(bundle, output)
         report['longPaths'] = check_windows_long_paths(bundle, output)

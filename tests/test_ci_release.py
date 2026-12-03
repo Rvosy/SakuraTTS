@@ -20,11 +20,18 @@ class Api:
     def __init__(self, files=()):
         self.files = dict(files)
         self.uploads = []
+        self.content = {}
+        self.deleted = []
     def list_repo_files(self, *_):
         return [SimpleNamespace(path=path, size=size) for path, size in self.files.items()]
     def upload_file(self, repo, kind, data, path, **_):
         self.uploads.append(path)
+        if isinstance(data, bytes):
+            self.content[path] = data
         self.files[path] = len(data) if isinstance(data, bytes) else Path(data).stat().st_size
+    def delete_files(self, repo, kind, paths, **_):
+        self.deleted.extend(paths)
+        return {'failed_files': []}
 
 
 class ReleaseTests(unittest.TestCase):
@@ -175,25 +182,6 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(set(manifest['files']), {'runtime/main/site/' + name for name in files})
             self.assertEqual(manifest['components']['runtime/main/site:reader']['version'], '1')
 
-    def test_published_names_include_date_and_daily_sequence(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            archive = root / 'SakuraTTS-windows-x64.7z'
-            archive.write_bytes(b'archive')
-            archive.with_name(archive.name + '.sha256').write_text('abc  ' + archive.name)
-            (root / 'compression-report.json').write_text('{"unpacked_bytes":20}')
-            api = Api()
-            with patch.object(publish_modelscope, 'datetime') as clock:
-                clock.now.return_value = datetime(2026, 10, 5)
-                for index, suffix in enumerate(('', '-1', '-2')):
-                    output = root / 'result.json'
-                    publish_modelscope.publish_platform(api, root, 'windows-x64', str(index), 'commit', output)
-                    name = f'SakuraTTS-windows-x64-20261005{suffix}.7z'
-                    record = json.loads(output.read_text())
-                    self.assertEqual(record['path'], f'previews/{index}/{name}')
-                    self.assertEqual(api.uploads[-1], record['path'] + '.sha256')
-                    self.assertEqual(api.files[api.uploads[-1]], len(f'abc  {name}\n'.encode()))
-
     def test_new_wheel_removes_deleted_product_files_and_preserves_runtime(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -210,84 +198,40 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual((site/'sakuratts/new.py').read_text(), 'new')
             self.assertEqual(dependency.read_bytes(), b'runtime')
 
-    def test_index_waits_for_both_verified_platforms(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root=Path(temp);api=Api()
-            for target in ('windows-x64','macos-arm64'):
-                extension = '7z' if target == 'windows-x64' else 'tar.gz'
-                row={'platform':target,'path':f'previews/run/{target}.{extension}','bytes':12,
-                     'url':'https://example.invalid/'+target,'releaseId':'run','sourceCommit':'commit'}
-                (root/(target+'.json')).write_text(json.dumps(row))
-                if target == 'windows-x64':api.files[row['path']]=12
-            with self.assertRaisesRegex(ValueError,'缺失'):
-                publish_modelscope.publish_index(api,root,'run','commit')
-            self.assertEqual(api.uploads,[])
-            api.files['previews/run/macos-arm64.tar.gz']=12
-            publish_modelscope.publish_index(api,root,'run','commit')
-            self.assertEqual(api.uploads,['latest-preview.json','README.md'])
+    def test_publish_keeps_desktop_defaults_and_replaces_old_files(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for platform, extension in [('windows-x64', '7z'), ('macos-arm64', 'tar.gz')]:
+                for suffix in ('', '-zh'):
+                    target = platform + suffix
+                    folder = root / ('release-' + target)
+                    folder.mkdir()
+                    (folder / f'SakuraTTS-{target}.{extension}').write_bytes(b'archive')
+                    (folder / 'compression-report.json').write_text('{"unpacked_bytes":20}')
+            old = 'previews/261203/SakuraTTS-win-ja-en-261203.7z'
+            api = Api([(old, 7), (old + '.sha256', 10), ('configuration.json', 3)])
+            with patch.object(publish_modelscope, 'datetime') as clock:
+                clock.now.return_value = datetime(2026, 12, 3)
+                publish_modelscope.publish(api, root, 'commit')
+            index = json.loads(api.content['latest-preview.json'])
+            self.assertEqual(index['releaseId'], '261203-2')
+            for key, languages in [('packages', ['ja', 'en']), ('variants', ['zh', 'ja', 'en'])]:
+                self.assertEqual({r['platform'] for r in index[key]}, {'windows-x64', 'macos-arm64'})
+                for row in index[key]:
+                    self.assertEqual(row['languages'], languages)
+                    self.assertEqual(row['sourceCommit'], 'commit')
+                    self.assertEqual(row['path'].split('/')[:2], ['previews', '261203-2'])
+                    self.assertIn(row['url'], api.content['README.md'].decode())
+            self.assertEqual(api.uploads[-2:], ['README.md', 'latest-preview.json'])
+            self.assertEqual(set(api.deleted), {old, old + '.sha256'})
 
-    def test_index_rejects_mixed_source_commits(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root=Path(temp);api=Api()
-            for target in ('windows-x64','macos-arm64'):
-                (root/(target+'.json')).write_text(json.dumps({'platform':target,
-                     'releaseId':'run','sourceCommit':target}))
-            with self.assertRaisesRegex(ValueError,'不同'):
-                publish_modelscope.publish_index(api,root,'run','commit')
-            self.assertEqual(api.uploads,[])
-
-    def test_chinese_download_preserves_default_desktop_package(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
+    def test_incomplete_build_does_not_touch_published_release(self):
+        with tempfile.TemporaryDirectory() as temporary:
             api = Api()
-            published = {}
-            def upload(repo, kind, data, path, **_):
-                published[path] = data
-            api.upload_file = upload
-            for platform, languages in [('windows-x64', ['ja', 'en']), ('macos-arm64', ['ja', 'en']),
-                                        ('windows-x64', ['zh', 'ja', 'en'])]:
-                name = platform + '-' + '-'.join(languages)
-                record = {'platform': platform, 'languages': languages, 'path': name, 'url': name,
-                          'bytes': 1, 'sourceCommit': 'commit', 'releaseId': 'run'}
-                (root / (name + '.json')).write_text(json.dumps(record))
-                api.files[name] = 1
-            publish_modelscope.publish_index(api, root, 'run', 'commit', with_chinese=True)
-            index = json.loads(published['latest-preview.json'])
-            windows, = [p for p in index['packages'] if p['platform'] == 'windows-x64']
-            self.assertEqual(windows['languages'], ['ja', 'en'])
-            self.assertEqual(index['variants'][0]['languages'], ['zh', 'ja', 'en'])
-
-    def test_existing_release_archive_is_not_overwritten(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root=Path(temp)
-            (root/'SakuraTTS.7z').write_bytes(b'archive')
-            (root/'compression-report.json').write_text('{"unpacked_bytes":20}')
-            api=Api([('previews/run/SakuraTTS.7z',7)])
-            with self.assertRaisesRegex(ValueError,'已存在'):
-                publish_modelscope.publish_platform(api,root,'windows-x64','run','commit',root/'result.json')
-            self.assertEqual(api.uploads,[])
-
-    def test_platform_uploads_archive_and_checksum_for_its_format(self):
-        for target, extension in (('windows-x64', '7z'), ('macos-arm64', 'tar.gz')):
-            with self.subTest(target=target), tempfile.TemporaryDirectory() as temp:
-                root = Path(temp)
-                name = f'SakuraTTS-{target}.{extension}'
-                (root/name).write_bytes(b'archive')
-                (root/(name+'.sha256')).write_text('checksum')
-                other = 'tar.gz' if extension == '7z' else '7z'
-                (root/f'unrelated.{other}').write_bytes(b'not for this platform')
-                (root/'compression-report.json').write_text('{"unpacked_bytes":20}')
-                api = Api()
-                output = root/'published'/f'{target}.json'
-                with patch.object(publish_modelscope, 'datetime') as clock:
-                    clock.now.return_value = datetime(2026, 10, 5)
-                    publish_modelscope.publish_platform(api,root,target,'run','commit',output)
-                path = f'previews/run/SakuraTTS-{target}-20261005.{extension}'
-                self.assertEqual(api.uploads, [path, path+'.sha256'])
-                record = json.loads(output.read_text(encoding='utf-8'))
-                self.assertEqual(record['path'], path)
-                self.assertEqual(record['url'], publish_modelscope.download_url(path))
-                self.assertEqual(record['bytes'], 7)
+            with self.assertRaises(FileNotFoundError):
+                publish_modelscope.publish(api, Path(temporary), 'commit')
+            self.assertEqual(api.uploads, [])
+            self.assertEqual(api.deleted, [])
 
 
 if __name__ == '__main__':

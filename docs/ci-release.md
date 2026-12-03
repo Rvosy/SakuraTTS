@@ -2,9 +2,7 @@
 
 工作流为 [portable-preview.yml](../.github/workflows/portable-preview.yml)，上传到 [SuzushimaArisu/SakuraTTS](https://modelscope.cn/models/SuzushimaArisu/SakuraTTS)。仓库 Secret `MODELSCOPE_TOKEN` 保存该魔搭仓库的写入令牌；令牌只交给上传步骤，不进入构建输入或产物。
 
-默认任务构建 Windows x64 日英包和 macOS arm64 包。在手动发布页面填写 `chinese_resources_asset` 后，同次构建会增加 Windows 中日英完整包。各包分别构建产品 wheel、装配、运行检查和归档，再统一更新 `latest-preview.json` 和下载说明。
-
-Windows 使用 Windows runner 自带的 7-Zip 和 [归档脚本](../scripts/archive_portable.py) 的 `balanced` 档位，压缩后运行 `7z t`。macOS 继续使用 tar.gz，保留可执行权限。上传文件名追加北京时间日期，例如 `SakuraTTS-windows-x64-20261005.7z` 和 `SakuraTTS-macos-arm64-20261005.tar.gz`；同日后续版本在日期后追加 `-1`、`-2`。两平台均上传对应的 `.sha256`，其中的文件名与下载文件一致。
+Windows x64 和 Apple silicon 各构建日英、中日英两个完整包。Windows 使用 7z，macOS 使用 tar.gz。文件名以六位发布日期结尾，如 `SakuraTTS-mac-arm64-zh-ja-en-261203.tar.gz`。同一天的第二次发布使用 `261203-2`。
 
 ## 运行环境输入
 
@@ -16,7 +14,7 @@ FFmpeg 单独从固定的 7.1.2 源码编译，保留音频解码、PCM、AAC �
 
 更新基包时，在对应平台按[Windows 指南](portable-bundle.md)和[macOS 指南](portable-macos.md)重新准备并验收运行环境，保存为新版本输入，再修改下载脚本中的固定版本与文件名。保留原输入，避免历史构建因依赖漂移失效。
 
-Windows 中文资源使用[本地导出工具](chinese-frontend.md)。发布输入为根目录名为 `chinese/` 的 tar.gz，包含清单、模型、词典和来源材料；手动任务按文件名从基包草稿读取。公开上传前核对[普通话资源声明](third-party/mandarin-resources.md)。
+两个平台的中日英包共用[本地导出工具](chinese-frontend.md)。发布输入为根目录名为 `chinese/` 的 tar.gz，包含清单、模型、词典和来源材料；文件名为 `chinese-frontend.tar.gz`，存放在同一基包草稿中。公开上传前核对[普通话资源声明](third-party/mandarin-resources.md)。
 
 ## 触发与验收
 
@@ -24,17 +22,15 @@ Windows 中文资源使用[本地导出工具](chinese-frontend.md)。发布输�
 
 发布步骤：推送需要发布的代码到 `main`，打开仓库 **Actions → 构建并发布整合包预览 → Run workflow**，选择 `main` 并运行。该操作会构建 Windows 和 macOS 包、执行检查并上传魔搭；两平台均成功后更新下载入口。未点击运行时，魔搭保持上一版。
 
-不同发布串行执行，同一发布内的平台构建和平台上传分别并行执行。发布编号使用 GitHub run ID 与 attempt，重跑不会覆盖上一轮候选文件。
+平台任务并行构建，各自交付压缩包和压缩报告。发布任务收齐四个产物后统一上传。
 
 - 两平台使用包内解释器比对离线英文前端与上游样例。
 - Windows 在 CPU 上检查矩阵运算、原始模型转换、合成、空闲卸载和进程退出。两个 Windows 语言包共用按上游版本保存的 Actions 缓存。缓存未命中时，各 runner 将验收权重下载到本机，通过 `--gpt` 和 `--sovits` 交给验收脚本。解压包的真人参考验收见 [Windows 整合包](portable-bundle.md#验证范围)。
-- macOS 使用 macOS 15 Apple silicon runner 检查包内导入、MLX CPU 运算及 managed HTTP 未加载模型启动。FFmpeg 的最低部署版本为 macOS 14。Metal 合成仍需具备相应硬件加速的 Mac 验收。
+- macOS 使用 macOS 15 Apple silicon runner 检查包内导入、MLX CPU 运算及 managed HTTP 未加载模型启动。Mac 中日英包另用包内解释器处理普通话文本并提取 BERT 特征。FFmpeg 的最低部署版本为 macOS 14。Metal 合成仍需具备相应硬件加速的 Mac 验收。
 - CUDA、DirectML 合成、峰值显存和人工听音需要独立真机证据，不以构建成功代替。
 
 运行报告和压缩报告通过 Actions artifact 保存。整合包通过不做二次压缩的临时 artifact 交给 Ubuntu 上传任务，保留期由工作流的 `retention-days` 定义。压缩和上传进度写入 Actions 日志。原始错误与首次失败原因必须调查清楚后修复，不设置自动重跑。
 
 ## 魔搭目录与更新入口
 
-每次发布保存到 `previews/<发布编号>/`，包含本次选择的压缩包与校验文件。发布任务核对各包的远端文件尺寸、源码提交和发布编号，全部成功后更新下载页和 `latest-preview.json`。
-
-`latest-preview.json` 的 `packages` 数组沿用每个平台一个默认包的格式。若同时发布 Windows 中日英版，它的地址、体积、语言和验收范围记录在 `variants` 数组中。下载页列出本次发布的所有语言版本。
+当前四个包保存在 `previews/<发布日期>/`，由下载页直接链接。在线插件从 `latest-preview.json` 的 `packages` 按平台选取唯一的日英默认包。两个中日英包列在 `variants` 中，可从插件设置手动导入。发布任务核对四个远端文件的大小，再切换下载页和索引，最后清理旧包和配套校验文件。

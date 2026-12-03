@@ -1,10 +1,10 @@
 # Mac 整合包构建与验收
 
-用户使用方法见 [Apple 指南](apple.md)。本页说明如何装配 Apple silicon 日文包。Windows 的 NVIDIA 与 CPU/AMD 组合继续按 [Windows 整合包指南](portable-bundle.md)构建；不同系统使用同一份产品源码，各自携带匹配的解释器与计算依赖。
+用户使用方法见 [Apple 指南](apple.md)。本页说明如何装配 Apple silicon 的日英包和中日英包。Windows 的 NVIDIA 与 CPU/AMD 组合继续按 [Windows 整合包指南](portable-bundle.md)构建；不同系统使用同一份产品源码，各自携带匹配的解释器与计算依赖。
 
 ## 运行组件
 
-发行组合由 [macos-mlx-ja.toml](../packaging/recipes/macos-mlx-ja.toml)选择，依赖版本来自 [pyproject.toml](../pyproject.toml)。主环境包含 MLX、CPU ONNX 日文前端及可选 HTTP 服务；准备组件单独包含 CPU PyTorch、原版源码与公共分析资源。包内不收录用户权重、参考、缓存和开发环境。
+发行组合由 [macos-mlx-ja.toml](../packaging/recipes/macos-mlx-ja.toml)或 [macos-arm64-zh.toml](../packaging/recipes/macos-arm64-zh.toml) 选择，依赖版本来自 [pyproject.toml](../pyproject.toml)。主环境包含 MLX、CPU ONNX 日文前端及可选 HTTP 服务；准备组件单独包含 CPU PyTorch、原版源码与公共分析资源。包内不收录用户权重、参考、缓存和开发环境。
 
 recipe 的 `minimum_macos` 是构建目标。构建器检查 wheel 的平台标签，以及 Mach-O 的架构、最低系统版本和动态库依赖；不会把开发机上自动选中的 macOS 26 wheel 当成 macOS 14 构建。系统版本目标仍须在对应系统上实测。
 
@@ -69,4 +69,4 @@ python scripts/archive_portable.py --bundle dist/SakuraTTS-macOS-AppleSilicon \
   --format tar.gz --output dist/macos-release
 ```
 
-压缩仅包含发行清单的文件，先核对输入哈希，压缩后逐文件核对内容。测试生成的模型缓存、日志和音频不会进入归档。产物包含压缩包、SHA256 和压缩报告。实际构建、验收与未验证范围分别见 [V2Pro 记录](../research/notes/macos-portable-20261004.md)和 [V2ProPlus 记录](../research/notes/mlx-v2proplus-20261004.md)。
+压缩仅包含发行清单的文件，先核对输入哈希，压缩后逐文件核对内容。测试生成的模型缓存、日志和音频不会进入归档。产物包含压缩包和压缩报告。实际构建、验收与未验证范围分别见 [V2Pro 记录](../research/notes/macos-portable-20261004.md)和 [V2ProPlus 记录](../research/notes/mlx-v2proplus-20261004.md)。

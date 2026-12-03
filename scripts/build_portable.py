@@ -41,8 +41,6 @@ def read_recipe(path):
         raise ValueError("Portable assembly supports windows-x64 with backend cuda, directml or cpu, and macos-arm64 with mlx")
     if "ja" not in recipe["languages"] or set(recipe["languages"]) - LANGUAGE_EXTRAS.keys():
         raise ValueError("Portable language components require ja, with optional en or zh")
-    if "zh" in recipe["languages"] and recipe["target"] != "windows-x64":
-        raise ValueError("The Chinese portable runtime is available for windows-x64")
     if set(recipe["services"]) - SERVICE_EXTRAS.keys():
         raise ValueError("Unknown service component; supported services: http")
     selected = {key: recipe[key] for key in ("target", "backend", "languages", "services")}

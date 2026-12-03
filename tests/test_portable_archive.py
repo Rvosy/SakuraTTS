@@ -50,7 +50,7 @@ class PortableArchiveTests(unittest.TestCase):
         self.assertEqual((extracted / "bundle-manifest.json").read_bytes(),
                          (self.bundle / "bundle-manifest.json").read_bytes())
         report = json.loads((archive.parent / "compression-report.json").read_text())
-        self.assertEqual(report["sha256"], ARCHIVER.digest(archive))
+        self.assertEqual(report["bytes"], archive.stat().st_size)
 
     @unittest.skipUnless(ARCHIVER.find_sevenzip() and importlib.util.find_spec("py7zr"),
                          "7-Zip and py7zr are required")
@@ -87,8 +87,6 @@ class PortableArchiveTests(unittest.TestCase):
             stream.extractall(self.root / "解压 目录", filter="data")
         self.assertEqual((self.root / "解压 目录" / self.bundle.name / "start.command").read_bytes(),
                          self.launcher.read_bytes())
-        recorded = archive.with_name(archive.name + ".sha256").read_text(encoding="utf-8").split()[0]
-        self.assertEqual(recorded, hashlib.sha256(archive.read_bytes()).hexdigest())
 
     def test_tampered_input_is_rejected_before_creating_archive(self):
         self.launcher.write_text("changed")

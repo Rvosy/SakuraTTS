@@ -131,8 +131,6 @@ def main():
                     raise ValueError("Archive inventory differs from the bundle")
         else:
             result = compress(args.sevenzip, root.parent, listing, archive, args.profile)
-        result["sha256"] = digest(archive)
-        (output / (archive.name + ".sha256")).write_text(result["sha256"] + "  " + archive.name + "\n", encoding="utf-8")
         report = dict(result, unpacked_bytes=manifest["bytes"], files=len(names))
         print(json.dumps(report), flush=True)
     (output / "compression-report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
