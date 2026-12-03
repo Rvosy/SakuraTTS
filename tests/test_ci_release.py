@@ -210,7 +210,7 @@ class ReleaseTests(unittest.TestCase):
                     (folder / 'compression-report.json').write_text('{"unpacked_bytes":20}')
             old = 'previews/261203/SakuraTTS-win-ja-en-261203.7z'
             api = Api([(old, 7), (old + '.sha256', 10), ('configuration.json', 3)])
-            with patch.object(publish_modelscope, 'datetime') as clock:
+            with patch.object(publish_modelscope, 'datetime') as clock, patch.object(publish_modelscope, 'confirm_download_entry'):
                 clock.now.return_value = datetime(2026, 12, 3)
                 publish_modelscope.publish(api, root, 'commit')
             index = json.loads(api.content['latest-preview.json'])
@@ -224,6 +224,15 @@ class ReleaseTests(unittest.TestCase):
                     self.assertIn(row['url'], api.content['README.md'].decode())
             self.assertEqual(api.uploads[-2:], ['README.md', 'latest-preview.json'])
             self.assertEqual(set(api.deleted), {old, old + '.sha256'})
+
+    def test_reverted_index_stops_cleanup(self):
+        from io import BytesIO
+        files = [{'Path': name, 'InCheck': False, 'CommitMessage': 'reverted'}
+                 for name in ('README.md', 'latest-preview.json')]
+        responses = [BytesIO(json.dumps({'Data': {'Files': files}}).encode()), BytesIO(b'{"releaseId":"old"}')]
+        with patch.object(publish_modelscope, 'urlopen', side_effect=responses):
+            with self.assertRaisesRegex(RuntimeError, 'latest-preview.json.*reverted'):
+                publish_modelscope.confirm_download_entry({'releaseId': 'new'}, 'page')
 
     def test_incomplete_build_does_not_touch_published_release(self):
         with tempfile.TemporaryDirectory() as temporary:

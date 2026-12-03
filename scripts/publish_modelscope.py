@@ -3,6 +3,8 @@ import argparse
 from datetime import datetime, timedelta, timezone
 import json
 import os
+import time
+from urllib.request import Request, urlopen
 from pathlib import Path, PurePosixPath
 
 REPO = 'SuzushimaArisu/SakuraTTS'
@@ -59,6 +61,22 @@ def download_page(release, records):
     ])
 
 
+def confirm_download_entry(index, page):
+    # 魔搭可在提交成功后撤回文件。按公开仓库的审核状态和插件实际读取的内容决定是否清理。
+    listing = f'https://modelscope.cn/api/v1/models/{REPO}/repo/files?Revision=master'
+    while True:
+        with urlopen(Request(listing, headers={'Cache-Control': 'no-cache'}), timeout=30) as response:
+            rows = {row['Path']: row for row in json.load(response)['Data']['Files']}
+        if not any(rows[name]['InCheck'] for name in ('README.md', 'latest-preview.json')):
+            break
+        time.sleep(10)
+    for name, expected in [('latest-preview.json', index), ('README.md', page)]:
+        with urlopen(Request(BASE_URL + name, headers={'Cache-Control': 'no-cache'}), timeout=30) as response:
+            current = json.load(response) if name.endswith('.json') else response.read().decode()
+        if current != expected:
+            raise RuntimeError(f'线上 {name} 与本次发布不符，保留旧包。魔搭最新记录：{rows[name]["CommitMessage"]}')
+
+
 def publish(api, directory, commit):
     existing = {row.path for row in api.list_repo_files(REPO, 'model')}
     date = datetime.now(timezone(timedelta(hours=8))).strftime('%y%m%d')
@@ -74,9 +92,11 @@ def publish(api, directory, commit):
     index = {'channel': 'preview', 'releaseId': release, 'sourceCommit': commit,
              'packages': [row for row in records if 'zh' not in row['languages']],
              'variants': [row for row in records if 'zh' in row['languages']]}
-    for name, content in [('README.md', download_page(release, records)),
+    page = download_page(release, records)
+    for name, content in [('README.md', page),
                           ('latest-preview.json', json.dumps(index, ensure_ascii=False, indent=2))]:
         api.upload_file(REPO, 'model', content.encode(), name, commit_message=f'更新 {release} 下载入口')
+    confirm_download_entry(index, page)
     old = sorted(path for path in existing if PurePosixPath(path).match('previews/*/SakuraTTS-*')
                  and path.endswith(('.7z', '.tar.gz', '.sha256')))
     if old:
